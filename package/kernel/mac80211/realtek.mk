@@ -8,8 +8,8 @@ PKG_DRIVERS += \
 	rtw88-8814a rtw88-8814ae rtw88-8814au \
 	rtw88-8723du rtw89 rtw89-pci rtw89-usb rtw89-8851b rtw89-8851be rtw89-8851bu \
 	rtw89-8852a rtw89-8852ae rtw89-8852au rtw89-8852b-common rtw89-8852b \
-	rtw89-8852be rtw89-8852bu rtw89-8852c rtw89-8852ce rtw89-8852cu rtw89-8922a \
-	rtw89-8922ae rtw89-8922au
+	rtw89-8852be rtw89-8852bu rtw89-8852c-common rtw89-8852c rtw89-8852ce \
+	rtw89-8852cu rtw89-8192xb rtw89-8192xbe rtw89-8922a rtw89-8922ae rtw89-8922au
 
 config-$(call config_package,rtlwifi) += RTL_CARDS RTLWIFI
 config-$(call config_package,rtlwifi-pci) += RTLWIFI_PCI
@@ -77,9 +77,12 @@ config-$(call config_package,rtw89-8852b-common) += RTW89_8852B_COMMON
 config-$(call config_package,rtw89-8852b) += RTW89_8852B
 config-$(call config_package,rtw89-8852be) += RTW89_8852BE
 config-$(call config_package,rtw89-8852bu) += RTW89_8852BU
+config-$(call config_package,rtw89-8852c-common) += RTW89_8852C_COMMON
 config-$(call config_package,rtw89-8852c) += RTW89_8852C
 config-$(call config_package,rtw89-8852ce) += RTW89_8852CE
 config-$(call config_package,rtw89-8852cu) += RTW89_8852CU
+config-$(call config_package,rtw89-8192xb) += RTW89_8192XB
+config-$(call config_package,rtw89-8192xbe) += RTW89_8192XBE
 config-$(call config_package,rtw89-8922a) += RTW89_8922A
 config-$(call config_package,rtw89-8922ae) += RTW89_8922AE
 config-$(call config_package,rtw89-8922au) += RTW89_8922AU
@@ -635,10 +638,20 @@ define KernelPackage/rtw89-8852bu
   AUTOLOAD:=$(call AutoProbe,rtw89_8852bu)
 endef
 
+define KernelPackage/rtw89-8852c-common
+  $(call KernelPackage/mac80211/Default)
+  TITLE:=Realtek RTL8852C family support
+  DEPENDS+= +kmod-rtw89
+  FILES:=$(PKG_BUILD_DIR)/drivers/net/wireless/realtek/rtw89/rtw89_8852c_common.ko
+  AUTOLOAD:=$(call AutoProbe,rtw89_8852c_common)
+  HIDDEN:=1
+endef
+
 define KernelPackage/rtw89-8852c
   $(call KernelPackage/mac80211/Default)
   TITLE:=Realtek RTL8852C chip support
-  DEPENDS+= +kmod-rtw89 +rtl8852ce-firmware
+  DEPENDS+= +kmod-rtw89-8852c-common \
+	+!PACKAGE_rtw89-vsol-hg325ax30:rtl8852ce-firmware
   FILES:=$(PKG_BUILD_DIR)/drivers/net/wireless/realtek/rtw89/rtw89_8852c.ko
   AUTOLOAD:=$(call AutoProbe,rtw89_8852c)
   HIDDEN:=1
@@ -658,6 +671,23 @@ define KernelPackage/rtw89-8852cu
   DEPENDS+= +kmod-rtw89-usb +kmod-rtw89-8852c
   FILES:=$(PKG_BUILD_DIR)/drivers/net/wireless/realtek/rtw89/rtw89_8852cu.ko
   AUTOLOAD:=$(call AutoProbe,rtw89_8852cu)
+endef
+
+define KernelPackage/rtw89-8192xb
+  $(call KernelPackage/mac80211/Default)
+  TITLE:=Realtek RTL8192XB chip support
+  DEPENDS+= +kmod-rtw89-8852c-common +rtl8192xb-firmware
+  FILES:=$(PKG_BUILD_DIR)/drivers/net/wireless/realtek/rtw89/rtw89_8192xb.ko
+  AUTOLOAD:=$(call AutoProbe,rtw89_8192xb)
+  HIDDEN:=1
+endef
+
+define KernelPackage/rtw89-8192xbe
+  $(call KernelPackage/mac80211/Default)
+  TITLE:=Realtek RTL8192XBE support
+  DEPENDS+= +kmod-rtw89-pci +kmod-rtw89-8192xb
+  FILES:=$(PKG_BUILD_DIR)/drivers/net/wireless/realtek/rtw89/rtw89_8192xbe.ko
+  AUTOLOAD:=$(call AutoProbe,rtw89_8192xbe)
 endef
 
 define KernelPackage/rtw89-8922a
