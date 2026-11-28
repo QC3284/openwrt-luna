@@ -408,12 +408,12 @@ system (`ubi_r0` or `ubi_r1`, squashfs); copy them before the first install.
 
 ### Building the FIP
 
-The FIP holds BL2, BL31, U-Boot and six certificates. BL2 cannot be
-redistributed, so take it from your own unit: cut `fip0` out of the backup of
-the `boot` partition and unpack it with `fiptool`. BL31 comes from the
-`arm-trusted-firmware-taurus` package, and U-Boot from the
+The FIP holds BL2, BL31, U-Boot and six certificates. BL2 and BL31 come from
+the `arm-trusted-firmware-taurus` package; BL2 trains the DDR3 itself and is
+installed padded to the size the mask ROM expects. U-Boot comes from the
 `u-boot-vsol_hg325ax30_bl33` package (select it under Boot Loaders), which is
-linked at the address BL31 starts it from.
+linked at the address BL31 starts it from. `fip1` keeps the vendor FIP: when a
+boot does not finish, BL2 starts the vendor BL2 from it.
 
 ```bash
 make package/boot/arm-trusted-firmware-taurus/compile
@@ -425,10 +425,7 @@ FIPTOOL=$TFA/build/rtl9607dq/release/tools/fiptool/fiptool
 CERT=$TFA/build/rtl9607dq/release/tools/cert_create/cert_create
 IMG=staging_dir/target-aarch64_generic_musl/image
 
-dd if=mtd0.bin of=fip0-stock.bin bs=4096 skip=64 count=192   # boot, 0x40000 + 0xc0000
-$FIPTOOL unpack --tb-fw bl2.bin fip0-stock.bin
-
-FW="--tb-fw bl2.bin --soc-fw $IMG/vsol_hg325ax30-bl31.bin --nt-fw $IMG/vsol_hg325ax30_bl33-u-boot.bin"
+FW="--tb-fw $IMG/vsol_hg325ax30-bl2.bin --soc-fw $IMG/vsol_hg325ax30-bl31.bin --nt-fw $IMG/vsol_hg325ax30_bl33-u-boot.bin"
 CRT="--trusted-key-cert tk.crt --soc-fw-key-cert sk.crt --nt-fw-key-cert nk.crt \
      --tb-fw-cert tb.crt --soc-fw-cert soc.crt --nt-fw-cert nt.crt"
 $CERT -n --tfw-nvctr 0 --ntfw-nvctr 0 $FW $CRT    # -n: new keys each time

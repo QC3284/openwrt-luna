@@ -2,16 +2,17 @@
 /*
  * Copyright (C) 2026 Ifran Ali <khanu.i.i.k.2000@gmail.com>
  *
- * Cortina UART console driver for TF-A MULTI_CONSOLE_API.
+ * RTL9607DQ UART console for TF-A MULTI_CONSOLE_API. Offsets and bits are
+ * PER_UART0_* from the SoC register map, relative to PER_UART0_CFG.
  */
 
 #include <asm_macros.S>
 #include <console_macros.S>
 
-#define UTX_DATA		0x10
-#define UINFO			0x18
-#define  UINFO_TX_EMPTY		(1 << 3)
-#define  UINFO_TX_FULL		(1 << 2)
+#define UART_TXDAT		0x10
+#define UART_INFO		0x18
+#define  INFO_TX_FIFO_FULL	2	/* bit numbers */
+#define  INFO_TX_FIFO_EMPTY	3
 
 	.globl console_taurus_register
 	.globl console_taurus_core_init
@@ -34,14 +35,14 @@ func console_taurus_core_putc
 	cmp	w0, #'\n'
 	bne	2f
 1:
-	ldr	w2, [x1, #UINFO]
-	tbnz	w2, #2, 1b		/* wait while TX_FULL */
+	ldr	w2, [x1, #UART_INFO]
+	tbnz	w2, #INFO_TX_FIFO_FULL, 1b
 	mov	w2, #'\r'
-	str	w2, [x1, #UTX_DATA]
+	str	w2, [x1, #UART_TXDAT]
 2:
-	ldr	w2, [x1, #UINFO]
-	tbnz	w2, #2, 2b		/* wait while TX_FULL */
-	str	w0, [x1, #UTX_DATA]
+	ldr	w2, [x1, #UART_INFO]
+	tbnz	w2, #INFO_TX_FIFO_FULL, 2b
+	str	w0, [x1, #UART_TXDAT]
 	ret
 putc_err:
 	mov	w0, #-1
@@ -52,8 +53,8 @@ endfunc console_taurus_core_putc
 func console_taurus_core_flush
 	cbz	x0, flush_done
 1:
-	ldr	w1, [x0, #UINFO]
-	tbz	w1, #3, 1b		/* wait until TX_EMPTY */
+	ldr	w1, [x0, #UART_INFO]
+	tbz	w1, #INFO_TX_FIFO_EMPTY, 1b
 flush_done:
 	mov	w0, #0
 	ret
