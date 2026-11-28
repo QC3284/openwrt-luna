@@ -8,7 +8,8 @@
 
 #define CFG_SYS_SDRAM_BASE		0x00000000
 
-/* the APB clock feeding the Cortina UART */
+/* the APB clock feeding the Cortina UART and watchdog */
 #define CORTINA_UART_CLOCK		125000000
+#define CORTINA_PER_IO_FREQ		125000000
 
 #endif

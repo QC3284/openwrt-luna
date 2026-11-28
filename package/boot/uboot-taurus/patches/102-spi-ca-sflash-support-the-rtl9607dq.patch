@@ -1,0 +1,143 @@
+diff --git a/drivers/spi/ca_sflash.c b/drivers/spi/ca_sflash.c
+index f00df93a..9a328da4 100644
+--- a/drivers/spi/ca_sflash.c
++++ b/drivers/spi/ca_sflash.c
+@@ -167,8 +167,33 @@ enum access_type {
+ 	WR_ACCESS,
+ };
+ 
++/*
++ * Differences of the controller in the Realtek RTL9607DQ (Taurus): the busy
++ * flag also covers bit 16, the extended access register takes the length of
++ * the whole data phase, a command without data is started as a write, and
++ * the timing register must keep its reset value.
++ */
++struct ca_sflash_soc {
++	u32 busy_mask;
++	bool full_data_count;
++	bool cmd_as_write;
++	bool keep_timing;
++};
++
++static const struct ca_sflash_soc ca_sflash_presidio = {
++	.busy_mask = CA_FLASH_ASR_IND_START_EN,
++};
++
++static const struct ca_sflash_soc ca_sflash_rtl9607dq = {
++	.busy_mask = CA_FLASH_ASR_IND_START_EN | BIT(16),
++	.full_data_count = true,
++	.cmd_as_write = true,
++	.keep_timing = true,
++};
++
+ struct ca_sflash_priv {
+ 	struct ca_sflash_regs *regs;
++	const struct ca_sflash_soc *soc;
+ 	u8 rx_width;
+ 	u8 tx_width;
+ };
+@@ -223,7 +248,7 @@ static int _ca_sflash_wait_for_not_busy(struct ca_sflash_priv *priv)
+ 	u32 asr;
+ 
+ 	if (readl_poll_timeout(&priv->regs->asr, asr,
+-			       !(asr & CA_FLASH_ASR_IND_START_EN),
++			       !(asr & priv->soc->busy_mask),
+ 			       CA_SFLASH_BUSY_TIMEOUT_US)) {
+ 		pr_err("busy timeout (stat:%#x)\n", asr);
+ 		return -1;
+@@ -421,6 +446,7 @@ static int _ca_sflash_issue_cmd(struct ca_sflash_priv *priv,
+ 	u8 mio_width;
+ 	unsigned int data_cnt = op->data.nbytes;
+ 	u64 addr_offset = op->addr.val;
++	int ret;
+ 
+ 	/* Set the access register */
+ 	clrsetbits_le32(&priv->regs->ar,
+@@ -443,12 +469,20 @@ static int _ca_sflash_issue_cmd(struct ca_sflash_priv *priv,
+ 				GENMASK(31, 0), CA_SF_EAR_OP(op->cmd.opcode)
+ 				| CA_SF_EAR_DUMY_CNT(dummy_cnt * 8 - 1)
+ 				| CA_SF_EAR_ADDR_CNT(addr_cnt - 1)
+-				| CA_SF_EAR_DATA_CNT(4 - 1)
++				| CA_SF_EAR_DATA_CNT((priv->soc->full_data_count ?
++						      data_cnt : 4) - 1)
+ 				| CA_SF_EAR_DRD_CMD_EN);
+ 		debug("%s: FLASH EXT ACCESS reg=%#08x\n",
+ 		      __func__, readl(&priv->regs->ear));
+ 
+-		if (_ca_sflash_access_data(priv, op))
++		ret = _ca_sflash_access_data(priv, op);
++
++		/* end the burst so the next command starts on its own */
++		if (readl(&priv->regs->ar) & CA_SF_AR_FORCE_BURST)
++			clrsetbits_le32(&priv->regs->ar, CA_SF_AR_FORCE_BURST,
++					CA_SF_AR_FORCE_TERM);
++		writel(0, &priv->regs->ar);
++		if (ret)
+ 			return -1;
+ 	} else { /* reset_op, wr_enable, wr_disable */
+ 		setbits_le32(&priv->regs->ar,
+@@ -472,7 +506,8 @@ static int _ca_sflash_issue_cmd(struct ca_sflash_priv *priv,
+ 						(u32)addr_offset);
+ 		}
+ 
+-		if (_ca_sflash_wait_cmd(priv, RD_ACCESS))
++		if (_ca_sflash_wait_cmd(priv, priv->soc->cmd_as_write ?
++					WR_ACCESS : RD_ACCESS))
+ 			return -1;
+ 	}
+ 	/* elapse 10us before issuing any other command */
+@@ -514,6 +549,9 @@ static void ca_sflash_init(struct ca_sflash_priv *priv)
+ 	debug("%s: FLASH_TYPE reg=%#x\n",
+ 	      __func__, readl(&priv->regs->tr));
+ 
++	if (priv->soc->keep_timing)
++		return;
++
+ 	/* Minimize flash timing, value: 0x07010101 */
+ 	clrsetbits_le32(&priv->regs->tmr,
+ 			GENMASK(31, 0),
+@@ -525,12 +563,26 @@ static void ca_sflash_init(struct ca_sflash_priv *priv)
+ 	      __func__, readl(&priv->regs->tmr));
+ }
+ 
++static int ca_sflash_adjust_op_size(struct spi_slave *slave,
++				    struct spi_mem_op *op)
++{
++	struct ca_sflash_priv *priv = dev_get_priv(slave->dev->parent);
++
++	/* one extended access carries the whole data phase */
++	if (priv->soc->full_data_count)
++		op->data.nbytes = min_t(unsigned int, op->data.nbytes,
++					CA_SF_EAR_DATA_CNT_MAX);
++	return 0;
++}
++
+ static int ca_sflash_probe(struct udevice *dev)
+ {
+ 	struct ca_sflash_priv *priv = dev_get_priv(dev);
+ 	struct resource res;
+ 	int ret;
+ 
++	priv->soc = (const struct ca_sflash_soc *)dev_get_driver_data(dev);
++
+ 	/* Map the registers */
+ 	ret = dev_read_resource_byname(dev, "sflash-regs", &res);
+ 	if (ret) {
+@@ -548,6 +600,7 @@ static int ca_sflash_probe(struct udevice *dev)
+ }
+ 
+ static const struct spi_controller_mem_ops ca_sflash_mem_ops = {
++	.adjust_op_size = ca_sflash_adjust_op_size,
+ 	.exec_op = ca_sflash_exec_op,
+ };
+ 
+@@ -560,7 +613,8 @@ static const struct dm_spi_ops ca_sflash_ops = {
+ };
+ 
+ static const struct udevice_id ca_sflash_ids[] = {
+-	{.compatible = "cortina,ca-sflash"},
++	{.compatible = "cortina,ca-sflash", .data = (ulong)&ca_sflash_presidio},
++	{.compatible = "realtek,rtl9607dq-sflash", .data = (ulong)&ca_sflash_rtl9607dq},
+ 	{}
+ };
+ 

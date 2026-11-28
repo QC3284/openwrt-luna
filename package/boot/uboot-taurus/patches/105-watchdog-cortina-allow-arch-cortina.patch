@@ -1,0 +1,23 @@
+diff --git a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
+index 3c56c541..7e7ab31d 100644
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -177,7 +177,7 @@ config WDT_CDNS
+ 
+ config WDT_CORTINA
+ 	bool "Cortina Access CAxxxx watchdog timer support"
+-	depends on WDT && TARGET_PRESIDIO_ASIC
++	depends on WDT && (TARGET_PRESIDIO_ASIC || ARCH_CORTINA)
+ 	help
+ 	  Cortina Access CAxxxx watchdog timer support.
+ 	  This driver support all CPU ISAs supported by Cortina
+diff --git a/drivers/watchdog/cortina_wdt.c b/drivers/watchdog/cortina_wdt.c
+index 9f09ac0e..42a6d939 100644
+--- a/drivers/watchdog/cortina_wdt.c
++++ b/drivers/watchdog/cortina_wdt.c
+@@ -135,4 +135,5 @@ U_BOOT_DRIVER(cortina_wdt) = {
+ 	.probe = cortina_wdt_probe,
+ 	.of_match = cortina_wdt_ids,
+ 	.ops = &cortina_wdt_ops,
++	.priv_auto = sizeof(struct ca_wdt_priv),
+ };

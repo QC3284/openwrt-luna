@@ -35,15 +35,15 @@
 	};
 
 	watchdog@f432901c {
-		compatible = "realtek,rtl9607dq-wdt";
+		compatible = "cortina,ca-wdt";
 		reg = <0x0 0xf432901c 0x30>,
 		      <0x0 0xf43200c0 0x4>;
-		clock-frequency = <125000000>;
 	};
 
 	qspi: spi@f4324000 {
-		compatible = "cortina,ca-qspi";
+		compatible = "realtek,rtl9607dq-sflash";
 		reg = <0x0 0xf4324000 0x50>;
+		reg-names = "sflash-regs";
 		#address-cells = <1>;
 		#size-cells = <0>;
 	};
