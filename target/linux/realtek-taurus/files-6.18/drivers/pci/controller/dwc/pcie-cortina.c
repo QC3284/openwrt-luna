@@ -634,6 +634,8 @@ static struct platform_driver cortina_pcie_driver = {
 		.name			= "cortina-pcie",
 		.of_match_table		= cortina_pcie_of_match,
 		.suppress_bind_attrs	= true,
+		/* the link training waits run alongside the rest of the boot */
+		.probe_type		= PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
 builtin_platform_driver(cortina_pcie_driver);

@@ -138,6 +138,8 @@ static struct platform_driver cortina_thermal_driver = {
 	.driver = {
 		.name = "cortina-thermal",
 		.of_match_table = cortina_thermal_of_match,
+		/* the sensor settles for 300 ms: do not hold up the boot for it */
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
 module_platform_driver(cortina_thermal_driver);

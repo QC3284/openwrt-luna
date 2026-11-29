@@ -17,8 +17,7 @@
  * Data moves 32 bits at a time through DATA (little-endian byte order); each
  * word is clocked by writing the start bit (plus the write bit for output) to
  * BUSY and polling the busy bits clear.  On this SoC the busy poll waits for
- * bits 16 and 1, EXT_ACCESS takes the full transfer length and the TIMING
- * register is left at its reset value.
+ * bits 16 and 1 and EXT_ACCESS takes the full transfer length.
  */
 
 #include <linux/delay.h>
@@ -30,6 +29,7 @@
 #include <linux/platform_device.h>
 #include <linux/spi/spi.h>
 #include <linux/spi/spi-mem.h>
+#include <linux/unaligned.h>
 
 /* register window */
 #define CA_QSPI_TYPE		0x0c	/* transfer geometry */
@@ -38,6 +38,7 @@
 #define CA_QSPI_EXT_ACCESS	0x34	/* extended-op geometry */
 #define CA_QSPI_ADDR		0x38	/* flash address */
 #define CA_QSPI_DATA		0x3c	/* 32-bit PIO data */
+#define CA_QSPI_TIMING		0x40	/* SPI clock and CS timing */
 
 /* TYPE */
 #define CA_QSPI_TYPE_SIZE_MASK	GENMASK(10, 9)	/* address size code: 0 = 3 bytes, 2 = 4 bytes */
@@ -78,6 +79,18 @@
 #define CA_QSPI_EXT_DUMMY(n)	(((n) << 24) & GENMASK(29, 24))
 #define CA_QSPI_EXT_ENABLE	BIT(31)
 
+/*
+ * TIMING: idle/hold/setup in bits 23:0, clock width in 27:24 and the read
+ * pipe latency in 29:28. Widths 0-7 divide one clock (7 is the 20 MHz of
+ * Realtek's SDK, 0 the reset value, 2.2 times slower); 8 and 9 select a
+ * faster one that Realtek does not document, and 10-15 fall back to 0.
+ * Width 8 reads 3 times faster than the reset value and was verified on
+ * the RTL9607DQ with pipe latency 1 and 2 and any idle/hold/setup; latency
+ * 1 is the middle of that window (0 and 3 never read correctly). Idle,
+ * hold and setup keep the SDK's 20 clocks.
+ */
+#define CA_QSPI_TIMING_VAL	0x18141414
+
 /* largest data phase of one op; spi-mem splits anything bigger */
 #define CA_QSPI_MAX_DATA	2048
 
@@ -89,17 +102,23 @@ struct ca_qspi {
 	void __iomem *base;
 };
 
-/* kick one controller transaction and wait for it to retire */
+/*
+ * Kick one controller transaction and wait for it to retire.  Called once
+ * per data word, so it uses the relaxed accessors: accesses to this one
+ * register window stay in program order, and the CPU is the only master
+ * touching the data.
+ */
 static int ca_qspi_kick(struct ca_qspi *qspi, bool data_out)
 {
 	u32 stat;
 
-	writel(data_out ? CA_QSPI_BUSY_WR | CA_QSPI_BUSY_START :
-			  CA_QSPI_BUSY_START,
-	       qspi->base + CA_QSPI_BUSY);
-	return readl_poll_timeout_atomic(qspi->base + CA_QSPI_BUSY, stat,
-					 !(stat & CA_QSPI_BUSY_READY_MASK),
-					 0, CA_QSPI_POLL_TIMEOUT_US);
+	writel_relaxed(data_out ? CA_QSPI_BUSY_WR | CA_QSPI_BUSY_START :
+				  CA_QSPI_BUSY_START,
+		       qspi->base + CA_QSPI_BUSY);
+	return read_poll_timeout_atomic(readl_relaxed, stat,
+					!(stat & CA_QSPI_BUSY_READY_MASK),
+					0, CA_QSPI_POLL_TIMEOUT_US, false,
+					qspi->base + CA_QSPI_BUSY);
 }
 
 static int ca_qspi_read_words(struct ca_qspi *qspi, u8 *buf, unsigned int len)
@@ -111,8 +130,13 @@ static int ca_qspi_read_words(struct ca_qspi *qspi, u8 *buf, unsigned int len)
 
 		if (ret)
 			return ret;
-		data = readl(qspi->base + CA_QSPI_DATA);
+		data = readl_relaxed(qspi->base + CA_QSPI_DATA);
 		len -= n;
+		if (n == 4) {
+			put_unaligned_le32(data, buf);
+			buf += 4;
+			continue;
+		}
 		while (n--) {
 			*buf++ = data & 0xff;
 			data >>= 8;
@@ -129,11 +153,14 @@ static int ca_qspi_write_words(struct ca_qspi *qspi, const u8 *buf,
 		u32 data = 0;
 		int i, ret;
 
-		for (i = 0; i < n; i++)
-			data |= (u32)buf[i] << (8 * i);
+		if (n == 4)
+			data = get_unaligned_le32(buf);
+		else
+			for (i = 0; i < n; i++)
+				data |= (u32)buf[i] << (8 * i);
 		buf += n;
 		len -= n;
-		writel(data, qspi->base + CA_QSPI_DATA);
+		writel_relaxed(data, qspi->base + CA_QSPI_DATA);
 		ret = ca_qspi_kick(qspi, true);
 		if (ret)
 			return ret;
@@ -264,8 +291,24 @@ static int ca_qspi_adjust_op_size(struct spi_mem *mem, struct spi_mem_op *op)
 	return 0;
 }
 
+/*
+ * Multi-IO only for the data phase: with a quad address and dummy phase
+ * (1-4-4, 0xEB) the data of the Fudan FM25S01A arrives 4 clocks late,
+ * so spi-nand falls back to 1-1-4 (0x6B).
+ */
+static bool ca_qspi_supports_op(struct spi_mem *mem,
+				const struct spi_mem_op *op)
+{
+	if (op->cmd.buswidth > 1 || op->addr.buswidth > 1 ||
+	    op->dummy.buswidth > 1)
+		return false;
+
+	return spi_mem_default_supports_op(mem, op);
+}
+
 static const struct spi_controller_mem_ops ca_qspi_mem_ops = {
 	.adjust_op_size	= ca_qspi_adjust_op_size,
+	.supports_op	= ca_qspi_supports_op,
 	.exec_op	= ca_qspi_exec_op,
 };
 
@@ -290,8 +333,9 @@ static int ca_qspi_probe(struct platform_device *pdev)
 	ctlr->mem_ops = &ca_qspi_mem_ops;
 	ctlr->dev.of_node = dev->of_node;
 
-	/* default to 4-byte address geometry; TIMING keeps its reset value */
+	/* default to 4-byte address geometry */
 	writel(CA_QSPI_TYPE_SIZE_4B, qspi->base + CA_QSPI_TYPE);
+	writel(CA_QSPI_TIMING_VAL, qspi->base + CA_QSPI_TIMING);
 
 	return devm_spi_register_controller(dev, ctlr);
 }

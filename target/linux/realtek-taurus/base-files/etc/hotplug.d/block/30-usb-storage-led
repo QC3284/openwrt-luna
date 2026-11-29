@@ -3,6 +3,11 @@
 
 [ "$DEVTYPE" = disk ] || exit 0
 
+case "$DEVPATH" in
+*/usb[0-9]*) ;;
+*) exit 0 ;;
+esac
+
 case "$ACTION" in
 add|remove)
 	/etc/init.d/usb-storage-led enabled && /etc/init.d/usb-storage-led restart

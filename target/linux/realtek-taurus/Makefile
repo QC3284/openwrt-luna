@@ -6,7 +6,7 @@ ARCH:=aarch64
 BOARD:=realtek-taurus
 BOARDNAME:=Realtek Taurus
 SUBTARGETS:=rtl9607dq
-FEATURES:=dt squashfs nand separate_ramdisk gpio fpu usb
+FEATURES:=dt erofs nand separate_ramdisk gpio fpu usb
 
 KERNEL_PATCHVER:=6.18
 
