@@ -2,7 +2,9 @@
 /*
  * Copyright (C) 2026 Ifran Ali <khanu.i.i.k.2000@gmail.com>
  *
- * Cortina/Realtek SiP runtime service (0x820011xx).
+ * Cortina/Realtek SiP runtime service. 0x820011xx are the calls of the stock
+ * BL31; the OTP calls return their data in registers, so the secure world
+ * never writes to non-secure memory.
  */
 
 #include <stdint.h>
@@ -14,7 +16,14 @@
 
 #include <platform_def.h>
 
+#include "taurus_private.h"
+
+#define TAURUS_SIP_OTP_READ		0x82000a20U	/* x1 offset -> x1 8 bytes */
+#define TAURUS_SIP_OTP_CHIP_MODE	0x82000a21U	/* -> x1 */
+#define TAURUS_SIP_CHIP_REVISION	0x82001106U	/* -> 'A' + revision */
 #define TAURUS_SIP_TREF_TUNING		0x82001108U
+
+#define TAURUS_CHIP_REV_UNLOCK		0x6706ffffU
 
 static uint32_t base_drr_refi;
 static bool tms_initialized;
@@ -63,7 +72,21 @@ static uintptr_t taurus_sip_handler(uint32_t smc_fid,
 				    void *handle,
 				    u_register_t flags)
 {
+	uint64_t val;
+	uint32_t mode;
+
 	switch (smc_fid) {
+	case TAURUS_SIP_OTP_READ:
+		if (taurus_otp_read64((uint32_t)x1, &val) != 0)
+			SMC_RET1(handle, SMC_INVALID_PARAM);
+		SMC_RET2(handle, 0, val);
+	case TAURUS_SIP_OTP_CHIP_MODE:
+		if (taurus_otp_chip_mode(&mode) != 0)
+			SMC_RET1(handle, SMC_INVALID_PARAM);
+		SMC_RET2(handle, 0, mode);
+	case TAURUS_SIP_CHIP_REVISION:
+		mmio_write_32(TAURUS_GLB_CHIP_REV_KEY, TAURUS_CHIP_REV_UNLOCK);
+		SMC_RET1(handle, (mmio_read_32(TAURUS_GLB_CHIP_REV) & 0xffffU) + 'A');
 	case TAURUS_SIP_TREF_TUNING:
 		taurus_tref_tuning((uint32_t)x1);
 		SMC_RET1(handle, 0);

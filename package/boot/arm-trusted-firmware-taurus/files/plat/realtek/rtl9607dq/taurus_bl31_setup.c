@@ -134,6 +134,8 @@ void bl31_platform_setup(void)
 	gicv3_rdistif_init(plat_my_core_pos());
 	gicv3_cpuif_enable(plat_my_core_pos());
 
+	taurus_otp_init();
+
 	if (bl33_from_bl2) {
 		VERBOSE("BL31: BL33 from BL2 at 0x%lx\n", (unsigned long)bl33_image_ep_info.pc);
 		return;

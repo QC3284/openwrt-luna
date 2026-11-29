@@ -52,6 +52,7 @@ BL31_SOURCES		+=	lib/cpus/aarch64/cortex_a55.S			\
 				${GICV3_SOURCES}				\
 				plat/realtek/rtl9607dq/taurus_bl31_setup.c	\
 				plat/realtek/rtl9607dq/taurus_pm.c		\
+				plat/realtek/rtl9607dq/taurus_otp.c		\
 				plat/realtek/rtl9607dq/taurus_sip_svc.c
 
 USE_COHERENT_MEM	:=	0

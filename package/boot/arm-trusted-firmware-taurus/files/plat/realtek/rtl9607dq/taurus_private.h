@@ -16,6 +16,9 @@ int console_taurus_register(uintptr_t base_addr, uint32_t clock, uint32_t baud,
 			    console_t *console);
 
 void taurus_timer_init(void);
+void taurus_otp_init(void);
+int taurus_otp_read64(uint32_t offset, uint64_t *val);
+int taurus_otp_chip_mode(uint32_t *mode);
 int taurus_qspi_init(void);
 int taurus_io_setup(bool standby);
 int taurus_io_load(unsigned int image_id, uintptr_t base, size_t max, size_t *len);
