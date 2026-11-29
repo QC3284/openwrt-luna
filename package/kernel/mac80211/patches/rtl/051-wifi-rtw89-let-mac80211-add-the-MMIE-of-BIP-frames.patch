@@ -1,0 +1,38 @@
+From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+Subject: [PATCH] wifi: rtw89: let mac80211 add the MMIE of BIP frames
+
+The AES-CMAC (BIP) group management key is installed in the security
+CAM, so mac80211 leaves the MMIE of protected group-addressed management
+frames to the driver. The TX path has no BIP support though: it warns
+"key cipher not supported 1027078" and sends the frame without an MMIE,
+so a PMF station drops it. hostapd sends such a broadcast deauth on every
+shutdown of an AP.
+
+Ask mac80211 to generate the MMIE and accept the cipher on TX without
+setting up hardware encryption. The CAM entry still checks BIP on RX.
+
+Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+---
+--- a/drivers/net/wireless/realtek/rtw89/cam.c
++++ b/drivers/net/wireless/realtek/rtw89/cam.c
+@@ -515,6 +515,8 @@
+ 		break;
+ 	case WLAN_CIPHER_SUITE_AES_CMAC:
+ 		hw_key_type = RTW89_SEC_KEY_TYPE_BIP_CCMP128;
++		/* the hardware only checks BIP on receive */
++		key->flags |= IEEE80211_KEY_FLAG_GENERATE_MMIE;
+ 		break;
+ 	default:
+ 		return -EOPNOTSUPP;
+--- a/drivers/net/wireless/realtek/rtw89/core.c
++++ b/drivers/net/wireless/realtek/rtw89/core.c
+@@ -697,6 +697,9 @@
+ 	case WLAN_CIPHER_SUITE_GCMP_256:
+ 		sec_type = RTW89_SEC_KEY_TYPE_GCMP256;
+ 		break;
++	case WLAN_CIPHER_SUITE_AES_CMAC:
++		/* mac80211 has added the MMIE, nothing to encrypt */
++		return;
+ 	default:
+ 		rtw89_warn(rtwdev, "key cipher not supported %d\n", key->cipher);
+ 		return;
