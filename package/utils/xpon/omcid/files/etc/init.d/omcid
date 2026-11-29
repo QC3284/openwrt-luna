@@ -1,14 +1,15 @@
 #!/bin/sh /etc/rc.common
 # The GPON OMCI responder. The kernel has no OMCI engine of its own, so
-# omcid has to own the device before the ONU ranges: rpcd (START=12)
-# releases the identity wait and pon-mode (START=15) starts the MAC.
+# omcid owns the device before the ONU ranges, and it sets the identity
+# from UCI: the MAC ranges once it has a serial number. It needs nothing
+# that boot (START=10) loads, so it starts first.
 
-START=11
+START=09
 STOP=90
 USE_PROCD=1
 
 start_service() {
-	local mode trace transmit
+	local mode trace transmit serial password
 
 	config_load xpon
 	config_get mode main mode gpon
@@ -16,6 +17,10 @@ start_service() {
 	config_load omci
 	config_get_bool trace main trace 0
 	config_get_bool transmit main transmit 1
+	config_get serial main serial
+	config_get password main password
+
+	mkdir -p /var/run
 
 	procd_open_instance
 	procd_set_param command /usr/sbin/omcid
@@ -24,6 +29,7 @@ start_service() {
 	# range as soon as omcid owns the device; omci.main.transmit 0 holds it
 	[ "$transmit" = 1 ] && procd_append_param command -r
 	# A restart reloads /tmp/omcid-0.state; give up after repeated failures.
+	procd_set_param env OMCID_SERIAL="$serial" OMCID_PASSWORD="$password"
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1
 	procd_set_param stderr 1

@@ -207,7 +207,7 @@ collect() {
 	[ -f /etc/xpon-rogue ] && echo "/etc/xpon-rogue present: transmitter held off"
 
 	section "GPON"
-	show "$PON/gpon_state" "$PON/gpon_events" "$PON/allow_tx" "$PON/gpon_identity_wait" "$PON/gpon_ber" \
+	show "$PON/gpon_state" "$PON/gpon_events" "$PON/allow_tx" "$PON/gpon_ber" \
 	     "$PON/ploam_log" "$PON/ploam_trace" "$PON/pon_counters" "$PON/tcont_stats"
 	if [ -r /proc/gpon_health ]; then
 		section "Realtek GPON"

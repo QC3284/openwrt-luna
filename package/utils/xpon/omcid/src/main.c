@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/socket.h>
@@ -466,6 +467,27 @@ static int checkpoint_lock(const char *path)
 }
 
 
+/*
+ * OMCID_SERIAL/OMCID_PASSWORD: the identity from UCI, set as soon as omcid
+ * owns the device. The environment keeps the password out of the process
+ * list. The MAC ranges once it has a serial number, so this starts ranging;
+ * without one it stays idle. A bad value is logged and left out.
+ */
+static void set_identity(struct omcid *ctx)
+{
+	const char *serial = getenv("OMCID_SERIAL");
+	const char *password = getenv("OMCID_PASSWORD");
+
+	if (password && *password &&
+	    omci_agent_config_set(&ctx->engine, OMCI_CONFIG_PASSWORD, password,
+				  strlen(password)))
+		fprintf(stderr, "omcid: invalid registration password, not set\n");
+	if (serial && *serial &&
+	    omci_agent_config_set(&ctx->engine, OMCI_CONFIG_SERIAL_NUMBER, serial,
+				  strlen(serial)))
+		fprintf(stderr, "omcid: invalid serial number \"%s\", not set\n", serial);
+}
+
 int main(int argc, char **argv)
 {
 	struct omcid ctx = { .transport.fd = -1, .restoring = true };
@@ -636,6 +658,7 @@ int main(int argc, char **argv)
 		mod_delayed_work(NULL, &ctx.engine.agent.alarm_work, HZ);
 	}
 	ctx.restoring = false;
+	set_identity(&ctx);
 	stage = "checkpoint_save";
 	ret = omcid_checkpoint_save(&ctx);
 	if (ret)
@@ -652,12 +675,9 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fprintf(stderr, "omcid: exclusive userspace owner ready, device %u generation %u\n",
 		device, ctx.transport.generation);
-	/* -r: the identity came from the kernel's config, which gpon_provision
-	 * filled from /etc/config/omci; range now rather than when rpcd loads. */
-	if (release) {
-		pon_write("gpon_identity_wait", "0");
+	/* -r: let the laser burst now rather than when rpcd loads */
+	if (release)
 		pon_write("allow_tx", "1");
-	}
 	stage = "loop";
 	ret = loop(&ctx, listener);
 	if (!ret)
