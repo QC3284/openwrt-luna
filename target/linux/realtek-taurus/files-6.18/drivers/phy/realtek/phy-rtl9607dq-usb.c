@@ -21,12 +21,9 @@
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/reset.h>
 
 /* GLB block */
-#define GLB_BLOCK_RESET			0x098
-#define  GLB_RESET_USB			BIT(13)
-#define GLB_BLOCK_RESET_EXT		0x09c
-#define  GLB_USB2_PORT1_PHY_RESET	BIT(5)
 #define GLB_PHY_CONTROL			0x0c4
 #define  GLB_S2_USB3_SEL		(BIT(19) | BIT(20))
 #define  GLB_S2_PCIE_USB3_SGMII_SEL	(BIT(21) | BIT(22))
@@ -76,6 +73,8 @@ struct rtl9607dq_usb_phy {
 	void __iomem *usb;
 	void __iomem *serdes;
 	struct regmap *glb;
+	struct reset_control *rst_usb;
+	struct reset_control *rst_port1;
 	struct regulator *vbus;
 	struct phy *phys[RTL9607DQ_NUM_PHYS];
 };
@@ -164,11 +163,11 @@ static const struct phy_ops rtl9607dq_usb3_ops = {
  */
 static void rtl9607dq_usb_hw_init(struct rtl9607dq_usb_phy *priv)
 {
-	regmap_set_bits(priv->glb, GLB_BLOCK_RESET, GLB_RESET_USB);
+	reset_control_assert(priv->rst_usb);
 	msleep(20);
-	regmap_clear_bits(priv->glb, GLB_BLOCK_RESET, GLB_RESET_USB);
+	reset_control_deassert(priv->rst_usb);
 	msleep(20);
-	regmap_clear_bits(priv->glb, GLB_BLOCK_RESET_EXT, GLB_USB2_PORT1_PHY_RESET);
+	reset_control_deassert(priv->rst_port1);
 
 	rtl9607dq_rmw(priv->usb + USB_U2PHY_PORT_CONFIG(0), 0,
 		      USB_U2PHY_STROBE | USB_U2PHY_IDLE);
@@ -217,6 +216,15 @@ static int rtl9607dq_usb_phy_probe(struct platform_device *pdev)
 	priv->glb = syscon_regmap_lookup_by_phandle(dev->of_node, "realtek,glb");
 	if (IS_ERR(priv->glb))
 		return dev_err_probe(dev, PTR_ERR(priv->glb), "missing GLB syscon\n");
+
+	priv->rst_usb = devm_reset_control_get_exclusive(dev, "usb");
+	if (IS_ERR(priv->rst_usb))
+		return dev_err_probe(dev, PTR_ERR(priv->rst_usb), "missing USB reset\n");
+
+	priv->rst_port1 = devm_reset_control_get_exclusive(dev, "usb2-port1");
+	if (IS_ERR(priv->rst_port1))
+		return dev_err_probe(dev, PTR_ERR(priv->rst_port1),
+				     "missing USB 2.0 port 1 reset\n");
 
 	priv->vbus = devm_regulator_get(dev, "vbus");
 	if (IS_ERR(priv->vbus))

@@ -1,0 +1,34 @@
+From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+Subject: [PATCH] leds: add the Realtek RTL9607DQ LED controller driver to the build
+
+Add the Kconfig entry and Makefile line of the LED controller driver of
+the Realtek RTL9607DQ (Cortina Access) SoC.
+
+Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+---
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -659,6 +659,13 @@
+ 	help
+ 	  This option enables support for pwm driven LEDs
+ 
++config LEDS_RTL9607DQ
++	tristate "LED controller of the Realtek RTL9607DQ"
++	depends on LEDS_CLASS && OF
++	help
++	  This option enables support for the LED controller of the Realtek
++	  RTL9607DQ (Cortina Access) SoC.
++
+ config LEDS_REGULATOR
+ 	tristate "REGULATOR driven LED support"
+ 	depends on LEDS_CLASS
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -84,6 +84,7 @@
+ obj-$(CONFIG_LEDS_PWM)			+= leds-pwm.o
+ obj-$(CONFIG_LEDS_QNAP_MCU)		+= leds-qnap-mcu.o
+ obj-$(CONFIG_LEDS_REGULATOR)		+= leds-regulator.o
++obj-$(CONFIG_LEDS_RTL9607DQ)		+= leds-rtl9607dq.o
+ obj-$(CONFIG_LEDS_SC27XX_BLTC)		+= leds-sc27xx-bltc.o
+ obj-$(CONFIG_LEDS_ST1202)		+= leds-st1202.o
+ obj-$(CONFIG_LEDS_SUN50I_A100)		+= leds-sun50i-a100.o

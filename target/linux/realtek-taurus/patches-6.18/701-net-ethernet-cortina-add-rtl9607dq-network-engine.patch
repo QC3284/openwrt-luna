@@ -10,7 +10,7 @@ Index: linux-6.18.60/drivers/net/ethernet/cortina/Kconfig
 ===================================================================
 --- linux-6.18.60.orig/drivers/net/ethernet/cortina/Kconfig
 +++ linux-6.18.60/drivers/net/ethernet/cortina/Kconfig
-@@ -20,4 +20,46 @@ config GEMINI_ETHERNET
+@@ -20,4 +20,47 @@ config GEMINI_ETHERNET
  	help
  	  This driver supports StorLink SL351x (Gemini) dual Gigabit Ethernet.
  
@@ -40,6 +40,7 @@ Index: linux-6.18.60/drivers/net/ethernet/cortina/Kconfig
 +config CORTINA_GPON
 +	tristate "Realtek RTL9607DQ GPON MAC support"
 +	depends on OF && HAS_IOMEM
++	depends on I2C
 +	depends on XPON_OMCI || !XPON_OMCI
 +	select CRC32
 +	select GPON_CORE

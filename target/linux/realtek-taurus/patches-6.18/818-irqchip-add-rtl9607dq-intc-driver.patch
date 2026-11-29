@@ -1,0 +1,37 @@
+From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+Subject: [PATCH] irqchip: add the Realtek RTL9607DQ interrupt controllers to the build
+
+Add the Kconfig entry and Makefile line of the driver of the peripheral
+and network engine interrupt controllers of the Realtek RTL9607DQ
+(Cortina Access) SoC.
+
+Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+---
+--- a/drivers/irqchip/Kconfig
++++ b/drivers/irqchip/Kconfig
+@@ -268,6 +268,15 @@
+ 	bool
+ 	select IRQ_DOMAIN
+ 
++config RTL9607DQ_INTC
++	bool "Realtek RTL9607DQ second level interrupt controllers"
++	depends on OF
++	select GENERIC_IRQ_CHIP
++	select IRQ_DOMAIN
++	help
++	  Support for the peripheral and the network engine interrupt
++	  controllers of the Realtek RTL9607DQ (Cortina Access) SoC.
++
+ config RENESAS_INTC_IRQPIN
+ 	bool "Renesas INTC External IRQ Pin Support" if COMPILE_TEST
+ 	select IRQ_DOMAIN
+--- a/drivers/irqchip/Makefile
++++ b/drivers/irqchip/Makefile
+@@ -52,6 +52,7 @@
+ obj-$(CONFIG_JCORE_AIC)			+= irq-jcore-aic.o
+ obj-$(CONFIG_RDA_INTC)			+= irq-rda-intc.o
+ obj-$(CONFIG_RENESAS_INTC_IRQPIN)	+= irq-renesas-intc-irqpin.o
++obj-$(CONFIG_RTL9607DQ_INTC)		+= irq-rtl9607dq-intc.o
+ obj-$(CONFIG_RENESAS_IRQC)		+= irq-renesas-irqc.o
+ obj-$(CONFIG_RENESAS_RZA1_IRQC)		+= irq-renesas-rza1.o
+ obj-$(CONFIG_RENESAS_RZG2L_IRQC)	+= irq-renesas-rzg2l.o

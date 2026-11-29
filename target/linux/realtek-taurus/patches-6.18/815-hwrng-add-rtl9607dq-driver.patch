@@ -1,0 +1,37 @@
+From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+Subject: [PATCH] hwrng: add the Realtek RTL9607DQ TRNG driver to the build
+
+Add the Kconfig entry and Makefile line of the true random number
+generator driver of the Realtek RTL9607DQ (Cortina Access) SoC.
+
+Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+---
+--- a/drivers/char/hw_random/Kconfig
++++ b/drivers/char/hw_random/Kconfig
+@@ -590,6 +590,18 @@
+ 	  To compile this driver as a module, choose M here.
+ 	  The module will be called cn10k_rng. If unsure, say Y.
+ 
++config HW_RANDOM_RTL9607DQ
++	tristate "Realtek RTL9607DQ True Random Number Generator"
++	depends on HW_RANDOM && OF && HAS_IOMEM
++	select MFD_SYSCON
++	default HW_RANDOM
++	help
++	  This driver provides kernel-side support for the True Random Number
++	  Generator of the Realtek RTL9607DQ (Cortina Access) GPON SoC.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called rtl9607dq-rng.
++
+ config HW_RANDOM_JH7110
+ 	tristate "StarFive JH7110 Random Number Generator support"
+ 	depends on SOC_STARFIVE || COMPILE_TEST
+--- a/drivers/char/hw_random/Makefile
++++ b/drivers/char/hw_random/Makefile
+@@ -51,4 +51,5 @@
+ obj-$(CONFIG_HW_RANDOM_CN10K) += cn10k-rng.o
+ obj-$(CONFIG_HW_RANDOM_POLARFIRE_SOC) += mpfs-rng.o
+ obj-$(CONFIG_HW_RANDOM_ROCKCHIP) += rockchip-rng.o
++obj-$(CONFIG_HW_RANDOM_RTL9607DQ) += rtl9607dq-rng.o
+ obj-$(CONFIG_HW_RANDOM_JH7110) += jh7110-trng.o

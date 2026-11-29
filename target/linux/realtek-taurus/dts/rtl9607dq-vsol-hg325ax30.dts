@@ -82,7 +82,7 @@
 		 * The vendor U-Boot passes the stock root=31:8 (gluebi); the
 		 * rootfs is the "rootfs" UBI volume, found by the ubiblock code.
 		 */
-		bootargs-override = "earlycon console=ttyS0,115200 ubi.mtd=ubi_device";
+		bootargs-override = "earlycon console=ttyS0,115200 ubi.mtd=ubi_device,0,0,0,1 ubi.fm_autoconvert=1";
 	};
 
 	memory@0 {
@@ -303,9 +303,15 @@
 	};
 };
 
+&i2c0 {
+	status = "okay";
+};
+
 &pon {
 	nvmem-cells = <&macaddr_lan 9>, <&bosa_cal>;
 	nvmem-cell-names = "mac-address", "calibration";
+	/* the BOSA, SFF-8472 at 0x50 and 0x51 */
+	i2c-bus = <&i2c0>;
 	tx-disable-gpios = <&gpio3 1 GPIO_ACTIVE_HIGH>;
 	tx-power-gpios = <&gpio3 0 GPIO_ACTIVE_LOW>;
 	status = "okay";
@@ -366,8 +372,8 @@
 	flash@0 {
 		compatible = "spi-nand";
 		reg = <0>;
-		spi-tx-bus-width = <1>;
-		spi-rx-bus-width = <2>;
+		spi-tx-bus-width = <4>;
+		spi-rx-bus-width = <4>;
 
 		partitions {
 			compatible = "fixed-partitions";
@@ -378,16 +384,6 @@
 				label = "boot";
 				reg = <0x0 0x200000>;
 				read-only;
-			};
-
-			partition@280000 {
-				label = "env";
-				reg = <0x280000 0x40000>;
-			};
-
-			partition@2c0000 {
-				label = "env2";
-				reg = <0x2c0000 0x40000>;
 			};
 
 			partition@300000 {

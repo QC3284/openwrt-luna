@@ -3,6 +3,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/reset/realtek,rtl9607dq-glb.h>
 #include <dt-bindings/thermal/thermal.h>
 
 / {
@@ -64,6 +65,36 @@
 	psci {
 		compatible = "arm,psci-1.0";
 		method = "smc";
+	};
+
+	firmware {
+		/* the non-secure window 0x300-0x3ff of the OTP, through BL31 */
+		otp: otp {
+			compatible = "realtek,rtl9607dq-otp";
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				gphy_param: gphy-param@80 {
+					reg = <0x80 0x4>;
+				};
+
+				gphy_patch: gphy-patch@84 {
+					reg = <0x84 0x10>;
+				};
+
+				gphy_calib: gphy-calibration@94 {
+					reg = <0x94 0x20>;
+				};
+			};
+		};
+	};
+
+	chip-info {
+		compatible = "realtek,rtl9607dq-chip-info";
+		realtek,glb = <&glb>;
 	};
 
 	cpus {
@@ -139,54 +170,46 @@
 		compatible = "operating-points-v2";
 		opp-shared;
 
-		opp-400000000 {
-			opp-hz = /bits/ 64 <400000000>;
+		/*
+		 * 333, 500 and 1000 MHz share the 1000 MHz CPLL setting and only
+		 * change the Cortex divider. 1100 and 1200 MHz relock the CPLL and
+		 * are above the 1000 MHz speed strap of the boards so far, so they
+		 * are boost only.
+		 */
+		opp-333333333 {
+			opp-hz = /bits/ 64 <333333333>;
 			opp-microvolt = <1000000>;
-			clock-latency-ns = <250000>;
+			clock-latency-ns = <100000>;
 		};
 
-		opp-625000000 {
-			opp-hz = /bits/ 64 <625000000>;
+		opp-500000000 {
+			opp-hz = /bits/ 64 <500000000>;
 			opp-microvolt = <1000000>;
-			clock-latency-ns = <250000>;
-		};
-
-		opp-700000000 {
-			opp-hz = /bits/ 64 <700000000>;
-			opp-microvolt = <1000000>;
-			clock-latency-ns = <250000>;
-		};
-
-		opp-800000000 {
-			opp-hz = /bits/ 64 <800000000>;
-			opp-microvolt = <1000000>;
-			clock-latency-ns = <250000>;
-		};
-
-		opp-900000000 {
-			opp-hz = /bits/ 64 <900000000>;
-			opp-microvolt = <1000000>;
-			clock-latency-ns = <250000>;
+			clock-latency-ns = <100000>;
 		};
 
 		opp-1000000000 {
 			opp-hz = /bits/ 64 <1000000000>;
 			opp-microvolt = <1000000>;
-			clock-latency-ns = <250000>;
+			clock-latency-ns = <100000>;
 		};
 
 		opp-1100000000 {
 			opp-hz = /bits/ 64 <1100000000>;
 			opp-microvolt = <1000000>;
-			clock-latency-ns = <250000>;
+			clock-latency-ns = <2500000>;
+			turbo-mode;
 		};
 
 		opp-1200000000 {
 			opp-hz = /bits/ 64 <1200000000>;
 			opp-microvolt = <1000000>;
-			clock-latency-ns = <250000>;
+			clock-latency-ns = <2500000>;
+			turbo-mode;
 		};
 	};
+
+
 
 	pmu {
 		compatible = "arm,cortex-a55-pmu";
@@ -253,6 +276,21 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
+
+		/* the registers answer once the enable bit at 0x9030304c is set */
+		crypto@90500000 {
+			compatible = "realtek,rtl9607dq-crypto";
+			reg = <0x0 0x90500000 0x0 0x8000>,
+			      <0x0 0x9030304c 0x0 0x4>;
+			interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		rng@90600200 {
+			compatible = "realtek,rtl9607dq-rng";
+			reg = <0x0 0x90600200 0x0 0x68>;
+			interrupts = <GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>;
+			realtek,glb = <&glb>;
+		};
 
 		usb: usb@f0200000 {
 			compatible = "snps,dwc3";
@@ -362,6 +400,24 @@
 			};
 		};
 
+		/* peripheral interrupts: GPIO, I2C, SPI, MDIO, dying gasp, ... */
+		per_intc: interrupt-controller@f4329004 {
+			compatible = "realtek,rtl9607dq-intc";
+			reg = <0x0 0xf4329004 0x0 0x8>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+			interrupts = <GIC_SPI 2 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		/* network engine interrupts: line 5 is the PON */
+		ne_intc: interrupt-controller@f4320164 {
+			compatible = "realtek,rtl9607dq-intc";
+			reg = <0x0 0xf4320164 0x0 0x8>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+			interrupts = <GIC_SPI 1 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
 		watchdog@f432901c {
 			compatible = "realtek,rtl9607dq-wdt";
 			reg = <0x0 0xf432901c 0x0 0x30>;
@@ -392,6 +448,9 @@
 			      <0x0 0xf4337000 0x0 0x1000>;
 			reg-names = "usbcfg", "serdes";
 			realtek,glb = <&glb>;
+			resets = <&glb RTL9607DQ_RST_USB>,
+				 <&glb RTL9607DQ_RST_USB2_PORT1>;
+			reset-names = "usb", "usb2-port1";
 			#phy-cells = <1>;
 			status = "disabled";
 		};
@@ -503,10 +562,28 @@
 		};
 
 		glb: syscon@4f4320000 {
-			compatible = "realtek,rtl9607dq-glb", "syscon";
+			compatible = "realtek,rtl9607dq-glb", "syscon", "simple-mfd";
 			reg = <0x4 0xf4320000 0x0 0x400>;
 			clocks = <&refclk>;
 			#clock-cells = <0>;
+			#reset-cells = <1>;
+
+			pinctrl: pinctrl {
+				compatible = "realtek,rtl9607dq-pinctrl";
+
+				i2c0_pins: i2c0-pins {
+					pins = "GPIO_204", "GPIO_205", "PMUX_120";
+					function = "multi-fn";
+				};
+			};
+		};
+
+		leds: led-controller@4f43201bc {
+			compatible = "realtek,rtl9607dq-leds";
+			reg = <0x4 0xf43201bc 0x0 0x44>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
 		};
 
 		thermal: thermal-sensor@4f4320264 {
@@ -524,32 +601,53 @@
 			status = "disabled";
 		};
 
+		/* the 32-bit alias of the I2C block aborts */
+		i2c0: i2c@4f4329160 {
+			compatible = "realtek,rtl9607dq-i2c";
+			reg = <0x4 0xf4329160 0x0 0x28>;
+			interrupts-extended = <&per_intc 13>;
+			clocks = <&pclk>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&i2c0_pins>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c1: i2c@4f4329188 {
+			compatible = "realtek,rtl9607dq-i2c";
+			reg = <0x4 0xf4329188 0x0 0x28>;
+			interrupts-extended = <&per_intc 26>;
+			clocks = <&pclk>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		gpio0: gpio@4f43292c0 {
 			compatible = "cortina,ca77xx-gpio";
-			reg = <0x4 0xf43292c0 0x0 0x24>,
-			      <0x4 0xf4320100 0x0 0x4>;
+			reg = <0x4 0xf43292c0 0x0 0x24>;
 			gpio-controller;
 			#gpio-cells = <2>;
+			gpio-ranges = <&pinctrl 0 0 16>;
 			ngpios = <16>;
 		};
 
 		gpio3: gpio@4f432932c {
 			compatible = "cortina,ca77xx-gpio";
-			reg = <0x4 0xf432932c 0x0 0x24>,
-			      <0x4 0xf432010c 0x0 0x4>;
+			reg = <0x4 0xf432932c 0x0 0x24>;
 			gpio-controller;
 			#gpio-cells = <2>;
+			gpio-ranges = <&pinctrl 0 96 25>;
 			ngpios = <25>;
 		};
 
 		pon: pon@4f5500000 {
 			compatible = "realtek,rtl9607dq-pon";
 			reg = <0x4 0xf5500000 0x0 0xc000>,
-			      <0x0 0xf4329440 0x0 0x10>,
-			      <0x0 0xf4329004 0x0 0x8>;
-			reg-names = "pon", "dying-gasp", "per-ictl";
-			interrupts = <GIC_SPI 1 IRQ_TYPE_LEVEL_HIGH>,
-				     <GIC_SPI 2 IRQ_TYPE_LEVEL_HIGH>;
+			      <0x0 0xf4329440 0x0 0x10>;
+			reg-names = "pon", "dying-gasp";
+			interrupts-extended = <&ne_intc 5>, <&per_intc 24>;
 			interrupt-names = "pon", "dying-gasp";
 			status = "disabled";
 		};

@@ -1,8 +1,9 @@
 From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
-Subject: [PATCH] clk: add the Realtek RTL9607DQ CPU clock driver to the build
+Subject: [PATCH] clk: add the Realtek RTL9607DQ GLB clock and reset driver to the build
 
-Add the Kconfig entry and Makefile line for the CPU clock driver of the
-Realtek RTL9607DQ (Cortina Access) SoC.
+Add the Kconfig entry and Makefile line for the driver of the GLB block of
+the Realtek RTL9607DQ (Cortina Access) SoC: the CPU clock and the block
+reset lines.
 
 Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
 ---
@@ -16,11 +17,11 @@ Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
 +	tristate "Clock driver for Realtek RTL9607DQ SoC"
 +	depends on OF
 +	select MFD_SYSCON
++	select RESET_CONTROLLER
 +	help
-+	  Say Y here to enable the CPU clock driver for the Realtek
-+	  RTL9607DQ (Cortina Access) GPON SoC. It provides glitch-free
-+	  frequency scaling for the Cortex-A55 cluster via the GLB syscon
-+	  CPLL registers, supporting cpufreq-dt and thermal throttling.
++	  Say Y here to enable the GLB driver of the Realtek RTL9607DQ
++	  (Cortina Access) GPON SoC: the Cortex-A55 cluster clock, with
++	  frequency scaling for cpufreq-dt, and the block reset lines.
 +
 +	  If built as a module, this driver will be called clk-rtl9607dq.
 +

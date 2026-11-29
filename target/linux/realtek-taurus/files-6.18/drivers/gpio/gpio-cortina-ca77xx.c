@@ -6,22 +6,19 @@
  * GPIO controller of Cortina Access CA77xx and Realtek RTL9607DQ SoCs.
  *
  * The block is a bank of five 32-pin groups living in the peripheral register
- * window, plus one pin-mux word per group in the global (GLB) window.  Per
- * group, three consecutive 32-bit words:
+ * window. Per group, three consecutive 32-bit words:
  *
  *	+0x00	CFG	direction, 1 = input, 0 = output
  *	+0x04	OUT	output level (only meaningful for output pins)
  *	+0x08	IN	live pin level
  *
- * and in the GLB window one word per group where setting bit N routes pin N to
- * the GPIO block instead of its peripheral function.  Group G therefore sits at
- * PERI + 0x300 + 0x24 * G and GLB + 0x130 + 4 * G; this driver takes one DT
- * node per group so only the groups a board actually uses cost anything.
+ * Group G sits at PERI + 0x300 + 0x24 * G; this driver takes one DT node per
+ * group so only the groups a board actually uses cost anything. Routing a pin
+ * to the GPIO block is the pin controller's job, through "gpio-ranges".
  *
  * Every access is a read-modify-write of one pin's bit: the GPON driver drives
  * other pins of the same groups (the laser control lines) through its own
- * mapping, so the windows are not claimed exclusively and the mux word is only
- * ever OR-ed into.
+ * mapping, so the window is not claimed exclusively.
  */
 
 #include <linux/gpio/driver.h>
@@ -41,7 +38,6 @@
 struct ca77xx_gpio {
 	struct gpio_chip	gc;
 	void __iomem		*base;	/* this group's CFG/OUT/IN */
-	void __iomem		*mux;	/* this group's GLB pin-mux word, or NULL */
 	spinlock_t		lock;	/* serialises our own read-modify-writes */
 };
 
@@ -62,26 +58,6 @@ static void ca77xx_clr_bit(struct ca77xx_gpio *cg, unsigned int reg, u32 mask)
 	spin_lock_irqsave(&cg->lock, flags);
 	writel(readl(cg->base + reg) & ~mask, cg->base + reg);
 	spin_unlock_irqrestore(&cg->lock, flags);
-}
-
-/*
- * A pin only reaches the GPIO block once its mux bit is set; out of reset most
- * pins carry a peripheral function instead.  The consumer that needs the pad
- * owns the mux write, so do it when the line is requested.  Never cleared on
- * free: dropping a pad back to its peripheral function mid-life would be a
- * surprise, and the stock firmware leaves these routed too.
- */
-static int ca77xx_gpio_request(struct gpio_chip *gc, unsigned int off)
-{
-	struct ca77xx_gpio *cg = gpiochip_get_data(gc);
-	unsigned long flags;
-
-	if (cg->mux) {
-		spin_lock_irqsave(&cg->lock, flags);
-		writel(readl(cg->mux) | BIT(off), cg->mux);
-		spin_unlock_irqrestore(&cg->lock, flags);
-	}
-	return 0;
 }
 
 static int ca77xx_gpio_get_direction(struct gpio_chip *gc, unsigned int off)
@@ -160,14 +136,6 @@ static int ca77xx_gpio_probe(struct platform_device *pdev)
 	if (!cg->base)
 		return -ENOMEM;
 
-	/* optional pin-mux word of this group */
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
-	if (res) {
-		cg->mux = devm_ioremap(dev, res->start, resource_size(res));
-		if (!cg->mux)
-			return -ENOMEM;
-	}
-
 	if (device_property_read_u32(dev, "ngpios", &ngpios))
 		ngpios = CA77XX_GPIO_PINS;
 	if (!ngpios || ngpios > CA77XX_GPIO_PINS)
@@ -180,7 +148,8 @@ static int ca77xx_gpio_probe(struct platform_device *pdev)
 	cg->gc.base = -1;
 	cg->gc.ngpio = ngpios;
 	cg->gc.can_sleep = false;
-	cg->gc.request = ca77xx_gpio_request;
+	cg->gc.request = gpiochip_generic_request;
+	cg->gc.free = gpiochip_generic_free;
 	cg->gc.get_direction = ca77xx_gpio_get_direction;
 	cg->gc.direction_input = ca77xx_gpio_direction_input;
 	cg->gc.direction_output = ca77xx_gpio_direction_output;

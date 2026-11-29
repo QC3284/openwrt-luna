@@ -1,0 +1,37 @@
+From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+Subject: [PATCH] i2c: add the Realtek RTL9607DQ I2C driver to the build
+
+Add the Kconfig entry and Makefile line of the I2C master driver of the
+Realtek RTL9607DQ (Cortina Access) SoC.
+
+Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+---
+--- a/drivers/i2c/busses/Kconfig
++++ b/drivers/i2c/busses/Kconfig
+@@ -1103,6 +1103,16 @@
+ 	  This driver can also be built as a module. If so, the module will
+ 	  be called i2c-rtl9300.
+ 
++config I2C_RTL9607DQ
++	tristate "Realtek RTL9607DQ I2C controller"
++	depends on OF
++	help
++	  Say Y here to include support for the I2C master of the Realtek
++	  RTL9607DQ (Cortina Access) SoC.
++
++	  This driver can also be built as a module. If so, the module
++	  will be called i2c-rtl9607dq.
++
+ config I2C_RZV2M
+ 	tristate "Renesas RZ/V2M adapter"
+ 	depends on ARCH_RENESAS || COMPILE_TEST
+--- a/drivers/i2c/busses/Makefile
++++ b/drivers/i2c/busses/Makefile
+@@ -103,6 +103,7 @@
+ obj-$(CONFIG_I2C_QUP)		+= i2c-qup.o
+ obj-$(CONFIG_I2C_RIIC)		+= i2c-riic.o
+ obj-$(CONFIG_I2C_RK3X)		+= i2c-rk3x.o
++obj-$(CONFIG_I2C_RTL9607DQ)	+= i2c-rtl9607dq.o
+ obj-$(CONFIG_I2C_RTL9300)	+= i2c-rtl9300.o
+ obj-$(CONFIG_I2C_RZV2M)		+= i2c-rzv2m.o
+ obj-$(CONFIG_I2C_S3C2410)	+= i2c-s3c2410.o

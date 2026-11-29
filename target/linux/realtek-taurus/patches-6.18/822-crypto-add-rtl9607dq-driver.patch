@@ -1,0 +1,36 @@
+From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+Subject: [PATCH] crypto: add the Realtek RTL9607DQ crypto engine driver to the build
+
+Add the Kconfig entry and Makefile line of the crypto engine driver of
+the Realtek RTL9607DQ (Cortina Access) SoC.
+
+Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+---
+--- a/drivers/crypto/Kconfig
++++ b/drivers/crypto/Kconfig
+@@ -875,4 +875,18 @@
+ source "drivers/crypto/inside-secure/eip93/Kconfig"
+ source "drivers/crypto/ti/Kconfig"
+ 
++config CRYPTO_DEV_RTL9607DQ
++	tristate "Realtek RTL9607DQ crypto engine"
++	depends on OF && HAS_DMA
++	select CRYPTO_AEAD
++	select CRYPTO_AES
++	select CRYPTO_GCM
++	select CRYPTO_SKCIPHER
++	help
++	  Support for the AES-CBC and AES-GCM/RFC4106 engine of the Realtek
++	  RTL9607DQ (Cortina Access) SoC.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called rtl9607dq-crypto.
++
+ endif # CRYPTO_HW
+--- a/drivers/crypto/Makefile
++++ b/drivers/crypto/Makefile
+@@ -49,3 +49,4 @@
+ obj-y += starfive/
+ obj-y += cavium/
+ obj-y += ti/
++obj-$(CONFIG_CRYPTO_DEV_RTL9607DQ) += rtl9607dq-crypto.o

@@ -1,0 +1,38 @@
+From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+Subject: [PATCH] nvmem: add the Realtek RTL9607DQ OTP driver to the build
+
+Add the Kconfig entry and Makefile lines of the OTP driver of the Realtek
+RTL9607DQ (Cortina Access) SoC.
+
+Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+---
+--- a/drivers/nvmem/Kconfig
++++ b/drivers/nvmem/Kconfig
+@@ -347,6 +347,16 @@
+ 	  This driver can also be built as a module. If so, the module
+ 	  will be called nvmem_rockchip_otp.
+ 
++config NVMEM_RTL9607DQ_OTP
++	tristate "Realtek RTL9607DQ OTP support"
++	depends on OF && HAVE_ARM_SMCCC
++	help
++	  Say Y here to read the OTP of the Realtek RTL9607DQ (Cortina
++	  Access) SoC, through the runtime service of the secure firmware.
++
++	  This driver can also be built as a module. If so, the module
++	  will be called nvmem_rtl9607dq_otp.
++
+ config NVMEM_SC27XX_EFUSE
+ 	tristate "Spreadtrum SC27XX eFuse Support"
+ 	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+--- a/drivers/nvmem/Makefile
++++ b/drivers/nvmem/Makefile
+@@ -67,6 +67,8 @@
+ obj-$(CONFIG_NVMEM_ROCKCHIP_EFUSE)	+= nvmem_rockchip_efuse.o
+ nvmem_rockchip_efuse-y			:= rockchip-efuse.o
+ obj-$(CONFIG_NVMEM_ROCKCHIP_OTP)	+= nvmem-rockchip-otp.o
++obj-$(CONFIG_NVMEM_RTL9607DQ_OTP)	+= nvmem_rtl9607dq_otp.o
++nvmem_rtl9607dq_otp-y			:= rtl9607dq-otp.o
+ nvmem-rockchip-otp-y			:= rockchip-otp.o
+ obj-$(CONFIG_NVMEM_SC27XX_EFUSE)	+= nvmem-sc27xx-efuse.o
+ nvmem-sc27xx-efuse-y			:= sc27xx-efuse.o

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config SOC_RTL9607DQ_CHIP
+	tristate "Realtek RTL9607DQ chip identification"
+	depends on OF && HAVE_ARM_SMCCC
+	select MFD_SYSCON
+	select SOC_BUS
+	help
+	  Say Y here to register the chip, chip mode and silicon revision of
+	  the Realtek RTL9607DQ (Cortina Access Taurus) SoC family as a SoC
+	  device.

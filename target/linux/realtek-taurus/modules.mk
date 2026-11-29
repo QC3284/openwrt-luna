@@ -19,3 +19,21 @@ define KernelPackage/sound-soc-rtl9607dq/description
 endef
 
 $(eval $(call KernelPackage,sound-soc-rtl9607dq))
+
+define KernelPackage/crypto-hw-rtl9607dq
+  TITLE:=Realtek RTL9607DQ crypto engine
+  DEPENDS:=@TARGET_realtek_taurus +kmod-crypto-aead +kmod-crypto-gcm
+  KCONFIG:= \
+	CONFIG_CRYPTO_HW=y \
+	CONFIG_CRYPTO_DEV_RTL9607DQ
+  FILES:=$(LINUX_DIR)/drivers/crypto/rtl9607dq-crypto.ko
+  AUTOLOAD:=$(call AutoLoad,90,rtl9607dq-crypto)
+  $(call AddDepends/crypto)
+endef
+
+define KernelPackage/crypto-hw-rtl9607dq/description
+ AES-CBC and AES-GCM engine of the Realtek RTL9607DQ. It registers below the
+ ARMv8 crypto extensions, so it is used when asked for by its driver name.
+endef
+
+$(eval $(call KernelPackage,crypto-hw-rtl9607dq))

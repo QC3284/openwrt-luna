@@ -1,0 +1,37 @@
+From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+Subject: [PATCH] pinctrl: add the Realtek RTL9607DQ pin multiplexing driver to the build
+
+Add the Kconfig entry and Makefile line of the pin multiplexing driver of
+the Realtek RTL9607DQ (Cortina Access) SoC.
+
+Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+---
+--- a/drivers/pinctrl/Kconfig
++++ b/drivers/pinctrl/Kconfig
+@@ -533,6 +533,16 @@
+ 	  It uses SCMI Message Protocol to interact with the
+ 	  firmware providing all the pinctrl controls.
+ 
++config PINCTRL_RTL9607DQ
++	bool "Realtek RTL9607DQ pin multiplexing"
++	depends on OF
++	select GENERIC_PINCONF
++	select MFD_SYSCON
++	select PINMUX
++	help
++	  Say Y here to enable the pin multiplexing of the Realtek
++	  RTL9607DQ (Cortina Access) SoC.
++
+ config PINCTRL_SINGLE
+ 	tristate "One-register-per-pin type device tree based pinctrl driver"
+ 	depends on OF
+--- a/drivers/pinctrl/Makefile
++++ b/drivers/pinctrl/Makefile
+@@ -53,6 +53,7 @@
+ obj-$(CONFIG_PINCTRL_ROCKCHIP)	+= pinctrl-rockchip.o
+ obj-$(CONFIG_PINCTRL_RP1)       += pinctrl-rp1.o
+ obj-$(CONFIG_PINCTRL_SCMI)	+= pinctrl-scmi.o
++obj-$(CONFIG_PINCTRL_RTL9607DQ)	+= pinctrl-rtl9607dq.o
+ obj-$(CONFIG_PINCTRL_SINGLE)	+= pinctrl-single.o
+ obj-$(CONFIG_PINCTRL_ST) 	+= pinctrl-st.o
+ obj-$(CONFIG_PINCTRL_STMFX) 	+= pinctrl-stmfx.o

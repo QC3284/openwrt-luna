@@ -28,6 +28,7 @@
 #include <linux/etherdevice.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/mutex.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
@@ -47,6 +48,7 @@
 #include "cortina-gpon-serdes.h"
 #include "cortina-gpon-bosa.h"
 #include "cortina-gpon-ddm.h"
+#include "cortina-i2c.h"
 #include "cortina-ni.h"
 #include "cortina-xpon.h"
 
@@ -114,14 +116,12 @@
 #define CG_GLB_PON_INTEN0	0x184	/* GLOBAL_PON_INTENABLE_0 */
 #define CG_PON_INT0_PON_MAC	BIT(0)	/* PON_MACi/e */
 /*
- * PON interrupt aggregation, level 2 of 2: the NE sub-interrupt controller
- * "ne_ictl" at GLB+0x164 (+0 STATUS, +4 ENABLE), whose output is GIC SPI 1. The
- * PON aggregate is line 5. There is no irqchip driver for it, so this driver
- * enables/acks line 5 itself and requests SPI 1 directly (IRQF_SHARED).
+ * PON interrupt aggregation, level 2 of 2: line 5 of the network engine
+ * interrupt controller at GLB+0x164, which has its own irqchip driver. Its
+ * registers are only read here, for the debugfs dump.
  */
 #define CG_GLB_NE_ICTL_STS	0x164	/* GLOBAL_NETWORK_ENGINE_INTERRUPT_0 */
 #define CG_GLB_NE_ICTL_EN	0x168	/* GLOBAL_NETWORK_ENGINE_INTENABLE_0 */
-#define CG_NE_ICTL_PON_LINE	BIT(5)	/* PON = ne_ictl line 5 */
 /*
  * GLOBAL_PSDS_INIT_CNTL: bit5 POW_PCIX powers the PON SerDes analog and digital
  * logic, which clocks the PON APB bus the GPON MAC is on. bit4 ben_oen is the
@@ -644,23 +644,6 @@ struct cg_evt {
 
 #define CG_EVT_RING_SZ		16	/* power of 2 */
 
-/*
- * Source of the ONU serial number, strongest first. The serial number is the
- * ONU identity on the PON, so it is read from the board (see the cg_sn_* code),
- * never compiled in.
- */
-enum cg_sn_src {
-	CG_SN_NONE = 0,		/* not provisioned yet: ranging is held off */
-	CG_SN_PARAM,		/* cortina_gpon.sn= module parameter */
-	CG_SN_BOARD,		/* the xPON framework (omci-agent's UCI identity) */
-	CG_SN_USER,		/* written to /proc/gpon */
-	CG_SN_FALLBACK,		/* nothing readable: a placeholder, NOT an identity */
-};
-
-static const char *const cg_sn_src_name[] = {
-	"NONE", "module-param", "board", "user", "FALLBACK",
-};
-
 /* the OLT's view of one T-CONT (ME 262) and one GEM port (ME 268) */
 struct cg_tcont {
 	u16 inst;
@@ -733,8 +716,9 @@ struct cortina_gpon {
 	u8 last_state;			/* FSM tracker (0=O1 .. 6=O7) */
 	bool omcc_up;			/* OMCC channel bound + link signalled */
 	void __iomem *dg;		/* PER_DYING_GASP block */
-	void __iomem *per_ictl;		/* PER_PERIPHERAL_INTERRUPT_0/INTENABLE_0 */
 	u8 dg_pdu[OMCI_LEN];		/* the alarm sent when power fails */
+	int dg_irq;			/* armed when > 0 */
+	unsigned int dg_count;
 	u16 omcc_alloc;			/* last alloc-id bound to T-CONT[0] */
 	/* omcc_alloc is valid (ONU-ID 0 is legal, so 0 cannot mean "none") */
 	bool omcc_alloc_valid;
@@ -826,11 +810,10 @@ struct cortina_gpon {
 	 * vendor-id/vendor-specific registers and the OMCI ME 256 serial
 	 * number.
 	 */
-	struct mutex sn_lock;		/* serializes sn/sn_src/activated + activation */
+	struct mutex sn_lock;		/* serializes sn/sn_valid/activated + activation */
 	u8 sn[8];			/* wire order: 4 ASCII vendor-id + 4 VSSN bytes */
-	enum cg_sn_src sn_src;
+	bool sn_valid;			/* userspace has set sn: ranging may start */
 	bool activated;			/* cg_mac_activate() has run at least once */
-	struct delayed_work sn_wait_work;	/* bounded wait for the board's serial */
 	struct work_struct activate_work;	/* (re)ranging, off the caller's path */
 	struct cortina_epon *epon;		/* 1G EPON mode controller */
 };
@@ -863,7 +846,7 @@ static void cg_glb_reset(struct cortina_gpon *cg)
 	writel(0x00000000, glb + CG_GLB_PON_CNTL);	/* assert all PON-domain resets */
 	writel(0x00000000, glb + CG_GLB_GPON_CNTL);	/* GTC+ANI held until SerDes lock */
 	writel(0x00000004, glb + CG_GLB_PON_CNTL);	/* psds_reg_rst_n 0->1 only */
-	mdelay(1);
+	usleep_range(1000, 1500);
 }
 
 /*
@@ -872,6 +855,24 @@ static void cg_glb_reset(struct cortina_gpon *cg)
  * powered (POW_PCIX). It locks to the reference clock, so this works without
  * fiber; only the downstream RX lock needs light.
  */
+/*
+ * Wait up to timeout_ms for the PON SerDes RX lock, sleeping between
+ * polls: these waits last up to seconds without fibre, and a CPU spinning
+ * in mdelay() holds up every RCU grace period on the system meanwhile.
+ * Returns the time waited in ms.
+ */
+static unsigned int cg_psds_wait_lock(struct cortina_gpon *cg,
+				      unsigned int timeout_ms)
+{
+	unsigned long start = jiffies;
+	u32 v;
+
+	readl_poll_timeout(cg->pon + CG_PSDS_RGB8, v,
+			   (v & 0x9c01) == 0x9c00, USEC_PER_MSEC,
+			   timeout_ms * USEC_PER_MSEC);
+	return jiffies_to_msecs(jiffies - start);
+}
+
 static void cg_psds_init(struct cortina_gpon *cg)
 {
 	void __iomem *pon = cg->pon;
@@ -886,9 +887,9 @@ static void cg_psds_init(struct cortina_gpon *cg)
 	v = readl(cg->glb + CG_GLB_PON_CNTL) | BIT(0);
 	writel(v, cg->glb + CG_GLB_PON_CNTL);
 	writel(v & ~BIT(2), cg->glb + CG_GLB_PON_CNTL);
-	mdelay(1);
+	usleep_range(1000, 1500);
 	writel(v | BIT(2), cg->glb + CG_GLB_PON_CNTL);
-	mdelay(1);
+	usleep_range(1000, 1500);
 
 	/* GPON rate: sd_s0 = 1, sds_mode_s0 = 0x8, usx = 0 */
 	writel(0x00000408, pon + CG_PSDS_MODE);
@@ -919,18 +920,14 @@ static void cg_psds_init(struct cortina_gpon *cg)
 	 */
 	v = readl(cg->glb + CG_GLB_PSDS_INIT);
 	writel((v | CG_PSDS_POW_PCIX) & ~CG_PSDS_BEN_OEN, cg->glb + CG_GLB_PSDS_INIT);
-	mdelay(1);
+	usleep_range(1000, 1500);
 
 	/*
 	 * Bounded wait (1001 x 1 ms, as the vendor) for the RX clock lock,
 	 * continuing on timeout. Cold boot lock takes ~400-500 ms. Order: lock,
 	 * then los-reset release, then gearbox reset release.
 	 */
-	for (i = 0; i < 1001; i++) {
-		if ((readl(pon + CG_PSDS_RGB8) & 0x9c01) == 0x9c00)
-			break;
-		mdelay(1);
-	}
+	i = cg_psds_wait_lock(cg, 1001);
 	dev_dbg(cg->dev, "psds: __psds_sync RX-lock wait done at %dms, rgb8=0x%08x\n",
 		 i, readl(pon + CG_PSDS_RGB8));
 
@@ -947,15 +944,15 @@ static void cg_psds_init(struct cortina_gpon *cg)
 	 */
 	v = readl(cg->glb + CG_GLB_PON_CNTL);
 	writel(v & ~BIT(1), cg->glb + CG_GLB_PON_CNTL);
-	mdelay(1);
+	usleep_range(1000, 1500);
 	writel(v | BIT(1), cg->glb + CG_GLB_PON_CNTL);
-	mdelay(1);
+	usleep_range(1000, 1500);
 
 	/* RX/TX bit ordering = 1 */
 	v = readl(pon + CG_PSDS_GBOX_CTRL);
 	v = (v & ~((0x3u << 4) | (0x3u << 6))) | (0x1u << 4) | (0x1u << 6);
 	writel(v, pon + CG_PSDS_GBOX_CTRL);
-	mdelay(1);
+	usleep_range(1000, 1500);
 
 	/*
 	 * Release the remaining PON-domain resets and give the GTC and ANI
@@ -965,16 +962,12 @@ static void cg_psds_init(struct cortina_gpon *cg)
 	 * The RX lock (RGB8 bit15) can arrive ~300 ms after the gearbox
 	 * release, so wait for it again (bounded) before the edge.
 	 */
-	for (i = 0; i < 2000; i++) {
-		if ((readl(pon + CG_PSDS_RGB8) & 0x9c01) == 0x9c00)
-			break;
-		mdelay(1);
-	}
+	i = cg_psds_wait_lock(cg, 2000);
 	dev_dbg(cg->dev, "psds: pre-edge DS-lock wait done at %dms, rgb8=0x%08x\n",
 		 i, readl(pon + CG_PSDS_RGB8));
 	writel(0x0000030e, cg->glb + CG_GLB_PON_CNTL);	/* pon_serdes/psds/ptp + puc/pdc */
 	writel(0x00000003, cg->glb + CG_GLB_GPON_CNTL);	/* ani_rst_n + gpon_rst_n */
-	mdelay(100);
+	msleep(100);
 
 	/*
 	 * Drive the laser burst enable output now, while the MAC is still
@@ -987,73 +980,18 @@ static void cg_psds_init(struct cortina_gpon *cg)
 }
 
 /*
- * The per-board GPON serial number
+ * The GPON serial number
  *
- * The serial number is 8 bytes on the wire: 4 ASCII vendor-id characters and 4
- * binary vendor-specific bytes, written as "VVVVHHHHHHHH". It is the ONU's
- * identity on the PON, so it must come from the board: a compiled-in value
- * would make every unit announce the same identity.
- *
- It is configuration: omci-agent hands it over from UCI (omci.main.serial)
- * through the xPON framework. Ranging is held off until it arrives, or until
- * `echo "sn VVVVHHHHHHHH" > /proc/gpon`. If none arrives within
- * CG_SN_WAIT_SECS the driver logs an error and ranges with a placeholder so the
- * box is not silently dark; a real serial number arriving later re-activates
- * with it.
+ * 8 bytes on the wire: 4 ASCII vendor-id characters and 4 vendor-specific
+ * bytes, shown as "VVVVHHHHHHHH". It is configuration, owned by userspace:
+ * omci-agent sets it from UCI (omci.main.serial) through the xPON framework.
+ * Until then the MAC stays idle at O1 and never ranges.
  */
-#define CG_SN_WAIT_SECS		60
-
-/*
- * Placeholder used when the board's serial number cannot be read: vendor-id
- * "XPON" with an all-ones VSSN (blank flash value), which cannot collide with a
- * provisioned unit. Always reported by dev_err() and "sn-source = FALLBACK" in
- * /proc/gpon.
- */
-static const u8 cg_sn_unprovisioned[8] = { 'X', 'P', 'O', 'N', 0xff, 0xff, 0xff, 0xff };
-
-
 
 /* One 32-bit register value from 4 wire-order bytes (endianness-agnostic). */
 static u32 cg_sn_word(const u8 *p)
 {
 	return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
-}
-
-static int cg_hex_nibble(char c)
-{
-	if (c >= '0' && c <= '9')
-		return c - '0';
-	if (c >= 'a' && c <= 'f')
-		return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F')
-		return c - 'A' + 10;
-	return -1;
-}
-
-/*
- * "VVVVHHHHHHHH" -> the 8 wire bytes.  Rejects anything that is not exactly 4
- * printable non-space vendor-id characters followed by 8 hex digits, so a
- * truncated/garbled provisioning read can never be programmed as an identity.
- */
-static int cg_sn_parse(const char *s, u8 out[8])
-{
-	int i, hi, lo;
-
-	if (!s || strlen(s) != 12)
-		return -EINVAL;
-	for (i = 0; i < 4; i++) {
-		if (!isprint(s[i]) || isspace(s[i]))
-			return -EINVAL;
-		out[i] = s[i];
-	}
-	for (i = 0; i < 4; i++) {
-		hi = cg_hex_nibble(s[4 + 2 * i]);
-		lo = cg_hex_nibble(s[5 + 2 * i]);
-		if (hi < 0 || lo < 0)
-			return -EINVAL;
-		out[4 + i] = (hi << 4) | lo;
-	}
-	return 0;
 }
 
 /* The 8 wire bytes -> the printable "VVVVHHHHHHHH" form. */
@@ -1536,7 +1474,7 @@ static void cg_mac_activate(struct cortina_gpon *cg)
 	 */
 	if (cg->tx_allowed) {
 		cg_tx_pins(cg, true);
-		mdelay(10);	/* let the TX_DIS net settle before the i2c stream */
+		msleep(10);	/* let the TX_DIS net settle before the i2c stream */
 	}
 
 	/*
@@ -1616,11 +1554,7 @@ static void cg_mac_activate(struct cortina_gpon *cg)
 	}
 
 	/* Wait for downstream lock (RGB8 bit15) before enabling ranging. */
-	for (i = 0; i < 8000; i++) {
-		if ((readl(cg->pon + CG_PSDS_RGB8) & 0x9c01) == 0x9c00)
-			break;
-		mdelay(1);
-	}
+	i = cg_psds_wait_lock(cg, 8000);
 	dev_dbg(cg->dev, "activate: DS-lock wait done at %dms, rgb8=0x%08x\n",
 		i, readl(cg->pon + CG_PSDS_RGB8));
 
@@ -1660,8 +1594,7 @@ static void cg_activate_start(struct cortina_gpon *cg)
 	cg->activate_jiffies = jiffies;
 	cg_led_update(cg, CG_ONU_STATE(readl(cg->mac + CG_REG_GPON_ONU)));
 	cg_sn_format(cg->sn, sn_str);
-	dev_dbg(cg->dev, "activating with serial number %s (source: %s)\n",
-		sn_str, cg_sn_src_name[cg->sn_src]);
+	dev_dbg(cg->dev, "activating with serial number %s\n", sn_str);
 
 	cg_mac_activate(cg);
 	cg->activated = true;
@@ -1692,40 +1625,27 @@ static void cg_activate_start(struct cortina_gpon *cg)
 }
 
 /*
- * Latch a serial number and (re)start ranging with it. The /proc write, the
- * module parameter and the timeout fallback all go through here, so the MAC
- * registers and the OMCI responder always use the same 8 bytes. A late identity
- * re-runs the activation, but only when it differs, so a duplicate write never
- * disturbs a working link.
+ * Latch the serial number from userspace and (re)start ranging with it. A
+ * changed identity re-ranges; the same one again leaves a working link alone.
  */
-static int cg_sn_set(struct cortina_gpon *cg, const char *s, enum cg_sn_src src)
+static int cg_sn_set(struct cortina_gpon *cg, const u8 sn[8])
 {
-	u8 sn[8];
 	char sn_str[13];
 	bool changed;
-	int ret;
-
-	ret = cg_sn_parse(s, sn);
-	if (ret) {
-		dev_err(cg->dev, "rejected GPON serial number \"%s\": expected 4 vendor-id characters + 8 hex digits\n",
-			s ? s : "");
-		return ret;
-	}
 
 	mutex_lock(&cg->sn_lock);
-	changed = cg->sn_src == CG_SN_NONE || memcmp(cg->sn, sn, sizeof(sn));
-	memcpy(cg->sn, sn, sizeof(sn));
-	cg->sn_src = src;
+	changed = !cg->sn_valid || memcmp(cg->sn, sn, sizeof(cg->sn));
+	memcpy(cg->sn, sn, sizeof(cg->sn));
+	cg->sn_valid = true;
 	cg_sn_format(cg->sn, sn_str);
 
-	if (cg->activated && !changed)
-		dev_dbg(cg->dev, "serial number %s re-confirmed (source: %s) - link untouched\n",
-			sn_str, cg_sn_src_name[src]);
-	else {
+	if (cg->activated && !changed) {
+		dev_dbg(cg->dev, "serial number %s re-confirmed - link untouched\n",
+			sn_str);
+	} else {
 		if (cg->activated)
-			dev_warn(cg->dev, "serial number CHANGED to %s (source: %s) - re-ranging\n",
-				sn_str, cg_sn_src_name[src]);
-		cancel_delayed_work(&cg->sn_wait_work);
+			dev_warn(cg->dev, "serial number changed to %s - re-ranging\n",
+				 sn_str);
 		/* ranging takes seconds; the xPON identity call must not wait */
 		schedule_work(&cg->activate_work);
 	}
@@ -1738,37 +1658,16 @@ static int cg_sn_set(struct cortina_gpon *cg, const char *s, enum cg_sn_src src)
  * The only caller of cg_activate_start(), so activations never overlap. It
  * runs without sn_lock: ranging takes seconds and identity writes must not
  * wait for it. A write during a run queues this work again, so the last
- * identity always ends up programmed.
+ * identity always ends up programmed. Without a serial number it does
+ * nothing: every path that starts ranging comes through here.
  */
 static void cg_activate_work(struct work_struct *work)
 {
-	cg_activate_start(container_of(work, struct cortina_gpon, activate_work));
-}
+	struct cortina_gpon *cg = container_of(work, struct cortina_gpon,
+					       activate_work);
 
-/*
- * No serial number arrived in time. Never guess the identity: log an error,
- * range with the placeholder so the failure is visible at the OLT too, and
- * accept the real serial number later.
- */
-static void cg_sn_wait_work(struct work_struct *work)
-{
-	struct cortina_gpon *cg = container_of(to_delayed_work(work),
-					       struct cortina_gpon, sn_wait_work);
-	char sn_str[13];
-
-	mutex_lock(&cg->sn_lock);
-	if (cg->sn_src != CG_SN_NONE) {		/* raced with a provisioning write */
-		mutex_unlock(&cg->sn_lock);
-		return;
-	}
-	memcpy(cg->sn, cg_sn_unprovisioned, sizeof(cg->sn));
-	cg->sn_src = CG_SN_FALLBACK;
-	cg_sn_format(cg->sn, sn_str);
-	dev_err(cg->dev,
-		"no GPON serial number after %ds (is omci-agent running?); ranging with placeholder %s. Set it with: echo \"sn <VVVVHHHHHHHH>\" > /proc/gpon\n",
-		CG_SN_WAIT_SECS, sn_str);
-	schedule_work(&cg->activate_work);
-	mutex_unlock(&cg->sn_lock);
+	if (READ_ONCE(cg->sn_valid))
+		cg_activate_start(cg);
 }
 
 /*
@@ -2900,9 +2799,7 @@ static int cg_omci_tx(struct cortina_gpon *cg, const u8 *pdu48)
 #define CG_DG_IE		0x04	/* PER_DG_IE_0 */
 #define CG_DG_INT		0x08	/* PER_DG_INT_0, write 1 to clear */
 #define CG_DG_CFG_VAL		0x105	/* the vendor firmware's detector setting */
-#define CG_PER_INT		0x00	/* PER_PERIPHERAL_INTERRUPT_0 */
-#define CG_PER_INTEN		0x04	/* PER_PERIPHERAL_INTENABLE_0 */
-#define CG_PER_INT_DG		BIT(24)
+#define CG_DG_INT_FAIL		BIT(0)
 #define CG_OMCI_MT_ALARM	0x10
 #define CG_OMCI_DEV_BASELINE	0x0a
 #define CG_ONUG_CLASS		256
@@ -2925,13 +2822,12 @@ static void cg_dg_build(struct cortina_gpon *cg)
 static irqreturn_t cg_dg_isr(int irq, void *data)
 {
 	struct cortina_gpon *cg = data;
-	u32 v = readl(cg->per_ictl + CG_PER_INTEN);
 
-	if (!(readl(cg->per_ictl + CG_PER_INT) & v & CG_PER_INT_DG))
+	if (!(readl(cg->dg + CG_DG_INT) & CG_DG_INT_FAIL))
 		return IRQ_NONE;
 
 	/* once: the power is going */
-	writel(v & ~CG_PER_INT_DG, cg->per_ictl + CG_PER_INTEN);
+	cg->dg_count++;
 	writel(0, cg->dg + CG_DG_IE);
 	writel(1, cg->dg + CG_DG_INT);
 	return IRQ_WAKE_THREAD;
@@ -2960,9 +2856,8 @@ static void cg_dg_setup(struct cortina_gpon *cg, struct platform_device *pdev)
 	int irq, ret;
 
 	cg->dg = devm_platform_ioremap_resource_byname(pdev, "dying-gasp");
-	cg->per_ictl = devm_platform_ioremap_resource_byname(pdev, "per-ictl");
 	irq = platform_get_irq_byname_optional(pdev, "dying-gasp");
-	if (IS_ERR(cg->dg) || IS_ERR(cg->per_ictl) || irq < 0) {
+	if (IS_ERR(cg->dg) || irq < 0) {
 		dev_dbg(cg->dev, "no dying gasp in device tree\n");
 		return;
 	}
@@ -2977,8 +2872,7 @@ static void cg_dg_setup(struct cortina_gpon *cg, struct platform_device *pdev)
 	writel(CG_DG_CFG_VAL, cg->dg + CG_DG_CFG);
 	writel(1, cg->dg + CG_DG_INT);
 	writel(1, cg->dg + CG_DG_IE);
-	writel(readl(cg->per_ictl + CG_PER_INTEN) | CG_PER_INT_DG,
-	       cg->per_ictl + CG_PER_INTEN);
+	cg->dg_irq = irq;
 	dev_dbg(cg->dev, "dying gasp armed\n");
 }
 
@@ -3614,8 +3508,6 @@ static irqreturn_t cg_isr(int irq, void *data)
 		pending = true;
 	}
 
-	/* ack the ne_ictl line (needed if its status latches) */
-	writel(CG_NE_ICTL_PON_LINE, cg->glb + CG_GLB_NE_ICTL_STS);
 	/* unmask the PON aggregate */
 	writel(glb_ie | CG_PON_INT0_PON_MAC, cg->glb + CG_GLB_PON_INTEN0);
 
@@ -3653,14 +3545,9 @@ static int cg_intr_setup(struct cortina_gpon *cg, struct platform_device *pdev)
 
 	cg_mac_intr_arm(cg);	/* the four MAC int groups + int_top */
 
-	/*
-	 * GLB aggregation: PON_MACe (level 1) and ne_ictl line 5 (level 2).
-	 * Only set our bits: the other ne_ictl lines belong to the NI.
-	 */
+	/* GLB aggregation, level 1: PON_MACe */
 	v = readl(cg->glb + CG_GLB_PON_INTEN0);
 	writel(v | CG_PON_INT0_PON_MAC, cg->glb + CG_GLB_PON_INTEN0);
-	v = readl(cg->glb + CG_GLB_NE_ICTL_EN);
-	writel(v | CG_NE_ICTL_PON_LINE, cg->glb + CG_GLB_NE_ICTL_EN);
 
 	dev_dbg(cg->dev, "interrupts armed: irq %d, int_en=0x%08x int_top_en=0x%x pon_inten0=0x%08x ne_ictl_en=0x%08x\n",
 		cg->irq, readl(cg->mac + CG_REG_INT_EN),
@@ -3680,8 +3567,8 @@ static void cg_intr_teardown(struct cortina_gpon *cg)
 		 * the flush below
 		 */
 		writel(0, cg->mac + CG_REG_INT_TOP_EN);
-		v = readl(cg->glb + CG_GLB_NE_ICTL_EN);
-		writel(v & ~CG_NE_ICTL_PON_LINE, cg->glb + CG_GLB_NE_ICTL_EN);
+		v = readl(cg->glb + CG_GLB_PON_INTEN0);
+		writel(v & ~CG_PON_INT0_PON_MAC, cg->glb + CG_GLB_PON_INTEN0);
 	}
 	/*
 	 * Always flush the bottom half: the OMCI RX hook and the post-O5
@@ -3990,14 +3877,9 @@ static int cg_status_show(struct seq_file *m, void *v)
 	seq_printf(m, "vendor-id      = 0x%08x (\"%s\")\n",
 		   cg_mac_rd(cg, CG_REG_VENDOR), vendor);
 	seq_printf(m, "vendor-spec    = 0x%08x\n", cg_mac_rd(cg, CG_REG_VENDOR_SPEC));
-	/*
-	 * The identity and its source: "board" means read from this unit; NONE
-	 * = ranging held off waiting for it; FALLBACK = placeholder.
-	 */
 	cg_sn_format(cg->sn, sn_str);
-	seq_printf(m, "serial-number  = %s\n",
-		   cg->sn_src == CG_SN_NONE ? "(not provisioned)" : sn_str);
-	seq_printf(m, "sn-source      = %s%s\n", cg_sn_src_name[cg->sn_src],
+	seq_printf(m, "serial-number  = %s%s\n",
+		   cg->sn_valid ? sn_str : "(not set: idle)",
 		   cg->activated ? "" : " (ranging not started)");
 	seq_printf(m, "gpon_ds        = 0x%08x\n", cg_mac_rd(cg, CG_REG_GPON_DS));
 	seq_printf(m, "onu(state+id)  = 0x%08x\n", onu);
@@ -4010,6 +3892,11 @@ static int cg_status_show(struct seq_file *m, void *v)
 		   cg_mac_rd(cg, CG_REG_GPON_MAC_CTRL));
 	/* post-O5 servicing: interrupts, FSM tracker, OMCC bind */
 	seq_puts(m, "-- post-O5 servicing --\n");
+	if (cg->dg_irq > 0)
+		seq_printf(m, "dying_gasp     = armed (irq %d, fired %u)\n",
+			   cg->dg_irq, cg->dg_count);
+	else
+		seq_puts(m, "dying_gasp     = not armed\n");
 	seq_printf(m, "irq            = %d (count=%u, evt_drop=%u)\n",
 		   cg->irq, cg->irq_count, cg->evt_drop);
 	seq_printf(m, "fsm            = %s (live id 0x%02x), tracked %s\n",
@@ -4193,7 +4080,7 @@ static ssize_t allow_tx_store(struct device *dev, struct device_attribute *attr,
 	if (!on)
 		return -EOPNOTSUPP;
 	cg_tx_pins(cg, true);
-	mdelay(10);
+	msleep(10);
 	ret = cg_bosa_init(dev, cg->bosa_cal);
 	if (ret) {
 		cg_tx_pins(cg, false);
@@ -4203,15 +4090,6 @@ static ssize_t allow_tx_store(struct device *dev, struct device_attribute *attr,
 	return count;
 }
 static DEVICE_ATTR_RW(allow_tx);
-
-/* omci-agent's release after applying the identity; ranging already waits for it. */
-static ssize_t gpon_identity_wait_store(struct device *dev,
-					struct device_attribute *attr,
-					const char *buf, size_t count)
-{
-	return count;
-}
-static DEVICE_ATTR_WO(gpon_identity_wait);
 
 /*
  * The GN25L95 keeps chip registers where SFF-8472 has its levels (A2h
@@ -4374,7 +4252,6 @@ static DEVICE_ATTR_RW(tx_hold_seconds);
 
 static struct attribute *cg_attrs[] = {
 	&dev_attr_allow_tx.attr,
-	&dev_attr_gpon_identity_wait.attr,
 	&dev_attr_bosa_thresholds.attr,
 	&dev_attr_bosa_ddm.attr,
 	&dev_attr_epon_state.attr,
@@ -4486,10 +4363,7 @@ static int cg_cx_omci_tx(void *cookie, const u8 *pdu)
 
 static int cg_cx_set_serial(void *cookie, const u8 serial[8])
 {
-	char str[13];
-
-	cg_sn_format(serial, str);
-	return cg_sn_set(cookie, str, CG_SN_BOARD);
+	return cg_sn_set(cookie, serial);
 }
 
 /* Takes effect at the next activation, like a changed serial number. */
@@ -4507,7 +4381,7 @@ static int cg_cx_get_serial(void *cookie, u8 serial[8])
 {
 	struct cortina_gpon *cg = cookie;
 
-	if (cg->sn_src == CG_SN_NONE)
+	if (!cg->sn_valid)
 		return -ENODATA;
 	memcpy(serial, cg->sn, 8);
 	return 0;
@@ -4708,7 +4582,6 @@ static int cg_cx_set_mode(void *cookie, struct xpon_device *xpon,
 		if (cortina_epon_active(cg->epon))
 			return 0;
 
-		cancel_delayed_work_sync(&cg->sn_wait_work);
 		cancel_delayed_work_sync(&cg->coldstart_work);
 		cancel_delayed_work_sync(&cg->carrier_work);
 		cancel_delayed_work_sync(&cg->puc_cnt_work);
@@ -4813,6 +4686,13 @@ static int cortina_gpon_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	/* the BOSA bus: the laser is programmed before ranging starts */
+	ret = cg_i2c_init(dev);
+	if (ret == -EPROBE_DEFER)
+		return ret;
+	if (ret)
+		dev_warn(dev, "no BOSA I2C bus: %d\n", ret);
+
 	/*
 	 * The G.988 responder context is allocated up front so the OMCC-up path
 	 * only initialises it.
@@ -4847,7 +4727,6 @@ static int cortina_gpon_probe(struct platform_device *pdev)
 	 */
 	INIT_DELAYED_WORK(&cg->coldstart_work, cg_coldstart_work);
 	INIT_DELAYED_WORK(&cg->carrier_work, cg_carrier_work);
-	INIT_DELAYED_WORK(&cg->sn_wait_work, cg_sn_wait_work);
 	INIT_WORK(&cg->activate_work, cg_activate_work);
 	INIT_DELAYED_WORK(&cg->puc_cnt_work, cg_puc_cnt_work);
 	cg->omci = devm_kzalloc(dev, sizeof(*cg->omci), GFP_KERNEL);
@@ -4902,56 +4781,12 @@ static int cortina_gpon_probe(struct platform_device *pdev)
 			readl(cg->pon + CG_PSDS_RGB8),
 			!!(readl(cg->pon + CG_PSDS_RGB8) & BIT(11)));
 
-		/* dump the whole GLB reset/clock window */
-
-		/*
-		 * Experiment: the PUC QM sub-block (0x8238+)
-		 * read-aborts, i.e. its clock/reset domain is dead. Set
-		 * the GLB clock/reset region to the vendor firmware
-		 * values, then read PLEN_MEM_CTL (0x8274) as the check;
-		 * it aborts if the domain is still dead.
-		 */
-
 		/*
 		 * arm the post-O5 servicing before ranging starts, so
 		 * the events of the first O1 -> O5 pass are serviced
 		 */
 		cg_intr_setup(cg, pdev);
 		cg_dg_setup(cg, pdev);
-
-		/*
-		 * Identity gate: ranging announces the serial
-		 * number, so it only starts once this board's
-		 * is known; it is pushed in from userspace (see
-		 * the cg_sn_* code), bounded by cg_sn_wait_work.
-		 */
-		schedule_delayed_work(&cg->sn_wait_work,
-				      CG_SN_WAIT_SECS * HZ);
-	
-		if (cg->activated) {
-			int i;
-
-			/*
-			 * poll the hardware ranging FSM: onu.state,
-			 * RGB8 (bit15 BER_NOTIFY = downstream frame
-			 * sync) and the superframe counter. Re-check
-			 * frame_var each pass, for intr=0 and for a
-			 * PLOAM event missed while the IRQ path was
-			 * arming.
-			 */
-			for (i = 0; i < 30; i++) {
-				cg_frame_var_update(cg);
-				dev_dbg(dev, "range t=%ds: onu=0x%08x rgb8=0x%08x superframe=0x%08x alarm=0x%08x us=0x%08x psds_init=0x%08x\n",
-					i, cg_mac_rd(cg, CG_REG_GPON_ONU),
-					readl(cg->pon + CG_PSDS_RGB8),
-					cg_mac_rd(cg, 0xfc),
-					cg_mac_rd(cg, CG_REG_ALARM),
-					cg_mac_rd(cg, CG_REG_US),
-					readl(cg->glb + CG_GLB_PSDS_INIT));
-				msleep(200);
-			}
-		}
-	
 	} else {
 		dev_warn(dev, "failed to map GLB window 0x%llx\n",
 			 (unsigned long long)CG_GLB_WINDOW_PHYS);
@@ -5024,11 +4859,11 @@ static void cortina_gpon_remove(struct platform_device *pdev)
 	cx_detach(cg);
 	cortina_epon_destroy(cg->epon);
 	cg->epon = NULL;
+	cg_i2c_exit();
 	cancel_delayed_work_sync(&cg->veip_avc_work);
 	cancel_delayed_work_sync(&cg->optic_log_work);
 	cancel_delayed_work_sync(&cg->coldstart_work);
 	cancel_delayed_work_sync(&cg->carrier_work);
-	cancel_delayed_work_sync(&cg->sn_wait_work);
 	cancel_work_sync(&cg->activate_work);
 	cancel_delayed_work_sync(&cg->puc_cnt_work);
 	cg_intr_teardown(cg);
@@ -5054,6 +4889,7 @@ static struct platform_driver cortina_gpon_driver = {
 		.name		= DRV_NAME,
 		.dev_groups	= cg_groups,
 		.of_match_table	= cortina_gpon_of_match,
+		.probe_type	= PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
 module_platform_driver(cortina_gpon_driver);

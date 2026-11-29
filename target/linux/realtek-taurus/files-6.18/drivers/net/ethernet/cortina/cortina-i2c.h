@@ -3,8 +3,7 @@
  * Copyright (C) 2015 Cortina-Access Limited
  * Copyright (C) BRULE Herman <alpha_one_x86@first-world.info>
  *
- * Minimal poll-mode I2C master for the Cortina-Access "BIW" controller on
- * the Realtek RTL9607DQ.
+ * Register access to the BOSA and the transceiver DDM over I2C.
  */
 
 #ifndef _CORTINA_I2C_H_
@@ -15,6 +14,7 @@
 struct device;
 
 int cg_i2c_init(struct device *dev);
+void cg_i2c_exit(void);
 int cg_i2c_write_byte(u8 addr, u8 reg, u8 val);
 int cg_i2c_read_byte(u8 addr, u8 reg, u8 *val);
 
