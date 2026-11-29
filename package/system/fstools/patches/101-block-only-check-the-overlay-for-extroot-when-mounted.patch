@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+Date: Sun, 29 Nov 2026 09:34:00 +0530
+Subject: [PATCH] block: only check the overlay for extroot when it is mounted
+
+main_extroot() first looks for an extroot configuration in /tmp/overlay.
+mount_root runs "block extroot" twice: once before the overlay is
+mounted, when there is nothing in /tmp/overlay, and once from
+mount_overlay(), with rootfs_data mounted on /tmp/overlay.
+
+The first call logs failed lookups of /tmp/overlay/upper/etc/config/fstab
+and /tmp/overlay/etc/config/fstab on every boot. In the second call a
+failed lookup falls through and mounts rootfs_data again, on
+/tmp/jffs_cfg or /tmp/ubifs_cfg, to check the same filesystem a second
+time.
+
+Use /tmp/overlay only when it is a mount point, and then return its
+result directly.
+
+Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+---
+ block.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/block.c b/block.c
+index cfe348b..c4620d4 100644
+--- a/block.c
++++ b/block.c
+@@ -2113,6 +2113,7 @@ static int main_extroot(int argc, char **argv)
+ {
+ 	struct probe_info *pr;
+ 	char blkdev_path[32] = { 0 };
++	struct stat st_tmp, st_ovl;
+ 	int err = -1;
+ #ifdef UBIFS_EXTROOT
+ 	libubi_t libubi;
+@@ -2132,10 +2133,13 @@ static int main_extroot(int argc, char **argv)
+ 	/* enable LOG_INFO messages */
+ 	ulog_threshold(LOG_INFO);
+ 
+-	/* try the currently mounted overlay if exists */
+-	err = mount_extroot("/tmp/overlay");
+-	if (!err)
+-	    return err;
++	/*
++	 * mount_overlay() has mounted rootfs_data on /tmp/overlay: its fstab
++	 * is the one to use, there is no need to mount rootfs_data again.
++	 */
++	if (!stat("/tmp", &st_tmp) && !stat("/tmp/overlay", &st_ovl) &&
++	    st_tmp.st_dev != st_ovl.st_dev)
++		return mount_extroot("/tmp/overlay");
+ 
+ 	/*
+ 	 * Look for "rootfs_data". We will want to mount it and check for

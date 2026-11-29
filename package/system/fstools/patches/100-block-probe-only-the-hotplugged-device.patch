@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+Date: Sun, 29 Nov 2026 09:15:00 +0530
+Subject: [PATCH] block: probe only the hotplugged device
+
+mount_action() called cache_load(1) to probe every block, MTD, and UBI
+device before matching the single device from the event. During coldplug
+this scans all devices on every hotplug event, causing repeated raw
+flash reads (170 ms per event on a board with four MTD/UBI block
+devices).
+
+Factor out cache_load()'s device pattern tables and add
+cache_load_device() to validate the event path against them via
+fnmatch() and probe only /dev/<device>, leaving unrelated devices
+unprobed.
+
+Signed-off-by: Ifran Ali <khanu.i.i.k.2000@gmail.com>
+---
+ block.c | 88 +++++++++++++++++++++++++++++++++++++++++----------------
+ 1 file changed, 63 insertions(+), 25 deletions(-)
+
+diff --git a/block.c b/block.c
+index b179348..cfe348b 100644
+--- a/block.c
++++ b/block.c
+@@ -19,6 +19,7 @@
+ #include <syslog.h>
+ #include <libgen.h>
+ #include <glob.h>
++#include <fnmatch.h>
+ #include <dirent.h>
+ #include <stdarg.h>
+ #include <string.h>
+@@ -680,23 +681,62 @@ static int _cache_load(const char *path)
+ 	return 0;
+ }
+ 
++static const char * const mtd_paths[] = {
++	"/dev/mtdblock*",
++	"/dev/ubiblock*",
++	"/dev/ubi[0-9]*",
++};
++
++static const char * const block_paths[] = {
++	"/dev/loop*",
++	"/dev/mmcblk*",
++	"/dev/sd*",
++	"/dev/hd*",
++	"/dev/md*",
++	"/dev/nvme*",
++	"/dev/vd*",
++	"/dev/xvd*",
++	"/dev/dm-*",
++	"/dev/fit*",
++};
++
+ static void cache_load(int mtd)
+ {
+-	if (mtd) {
+-		_cache_load("/dev/mtdblock*");
+-		_cache_load("/dev/ubiblock*");
+-		_cache_load("/dev/ubi[0-9]*");
+-	}
+-	_cache_load("/dev/loop*");
+-	_cache_load("/dev/mmcblk*");
+-	_cache_load("/dev/sd*");
+-	_cache_load("/dev/hd*");
+-	_cache_load("/dev/md*");
+-	_cache_load("/dev/nvme*");
+-	_cache_load("/dev/vd*");
+-	_cache_load("/dev/xvd*");
+-	_cache_load("/dev/dm-*");
+-	_cache_load("/dev/fit*");
++	size_t i;
++
++	if (mtd)
++		for (i = 0; i < ARRAY_SIZE(mtd_paths); i++)
++			_cache_load(mtd_paths[i]);
++
++	for (i = 0; i < ARRAY_SIZE(block_paths); i++)
++		_cache_load(block_paths[i]);
++}
++
++static bool match_dev_paths(const char *path, const char * const *patterns,
++			    size_t count)
++{
++	size_t i;
++
++	for (i = 0; i < count; i++)
++		if (!fnmatch(patterns[i], path, FNM_PATHNAME | FNM_NOESCAPE))
++			return true;
++
++	return false;
++}
++
++static struct probe_info *cache_load_device(char *path)
++{
++	struct probe_info *pr;
++
++	if (!match_dev_paths(path, mtd_paths, ARRAY_SIZE(mtd_paths)) &&
++	    !match_dev_paths(path, block_paths, ARRAY_SIZE(block_paths)))
++		return NULL;
++
++	pr = _probe_path(path);
++	if (pr)
++		list_add_tail(&pr->list, &devices);
++
++	return pr;
+ }
+ 
+ 
+@@ -1600,8 +1640,9 @@ static void netmount_umount_all(void)
+ 
+ static int mount_action(char *action, char *device, const char *options, int type)
+ {
+-	char *path = NULL;
+-	struct probe_info *pr;
++	char path[sizeof("/dev/") + NAME_MAX];
++	struct probe_info *pr = NULL;
++	int len;
+ 
+ 	if (!action || !device)
+ 		return -1;
+@@ -1623,16 +1664,13 @@ static int mount_action(char *action, char *device, const char *options, int typ
+ 	if (config_load(NULL))
+ 		return -1;
+ 
+-	cache_load(1);
+-
+-	list_for_each_entry(pr, &devices, list)
+-		if (!strcmp(basename(pr->dev), device))
+-			path = pr->dev;
+-
+-	if (!path)
++	len = snprintf(path, sizeof(path), "/dev/%s", device);
++	if (len > 0 && len < (int)sizeof(path))
++		pr = cache_load_device(path);
++	if (!pr)
+ 		return netmount_mount(device, type);
+ 
+-	return mount_device(find_block_info(NULL, NULL, path), options, type);
++	return mount_device(pr, options, type);
+ }
+ 
+ static int main_hotplug(int argc, char **argv)
