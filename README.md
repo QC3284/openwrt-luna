@@ -69,11 +69,10 @@ your ISP credentials and factory calibration: keep it private.
 | Feature | What's missing |
 | --- | --- |
 | IPv6 hardware offload | Upstream flows are installed; the downstream direction and the hash for IPv6 keys are not proven on a wired client |
-| Up to 5 APs per radio | Two per radio are tested; three or more are not |
 | TR-069 client (`cwmpd`) | Provisioning code is in, not tested against an ACS |
 | EPON | The EPON code is carried in `xpon-agent`; not tested on this board |
-| Dying gasp on a power cut | Armed; the alarm reaching the OLT has not been observed yet |
-| Crypto engine | Passes the kernel self-tests, but ranks below the CPU's AES instructions, so the kernel does not use it by default |
+| Dying gasp on a power cut | Sent on a power cut (seen on the serial console); not yet confirmed on the OLT side |
+| Crypto engine | Passes the kernel self-tests, but does only 30-35 MB/s on 1420-byte AES-CBC/GCM buffers; the kernel now uses the CPU's AES instructions (280-670 MB/s) ahead of it |
 
 ### Known limits
 
@@ -331,9 +330,9 @@ Give each downstream interface one of them with `ip6assign` and `ip6class`.
 ### Wi-Fi
 
 Both radios are off by default, like upstream devices. Enable them and add SSIDs
-in LuCI or with `uci`. Up to five APs per radio are allowed; two per radio are
-tested. The router image sets `disable_txpwr_lmt=1`: if you need the regulatory
-power limits, remove it in `/etc/modules.conf` and set your country.
+in LuCI or with `uci`. Up to five APs per radio are allowed and work. The
+router image sets `disable_txpwr_lmt=1`: if you need the regulatory power
+limits, remove it in `/etc/modules.conf` and set your country.
 
 ### Offload
 
