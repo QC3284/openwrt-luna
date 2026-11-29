@@ -1,8 +1,19 @@
 diff --git a/drivers/spi/ca_sflash.c b/drivers/spi/ca_sflash.c
-index f00df93a..9a328da4 100644
+index f00df93a..bdebeb27 100644
 --- a/drivers/spi/ca_sflash.c
 +++ b/drivers/spi/ca_sflash.c
-@@ -167,8 +167,33 @@ enum access_type {
+@@ -122,8 +122,9 @@ struct ca_sflash_regs {
+ #define CA_SF_TMR_HOLD(hold)		(((hold) << 8) & CA_SF_TMR_HOLD_MSK)
+ #define CA_SF_TMR_SETUP_MSK		GENMASK(23, 16)
+ #define CA_SF_TMR_SETUP(setup)		(((setup) << 16) & CA_SF_TMR_SETUP_MSK)
+-#define CA_SF_TMR_CLK_MSK		GENMASK(26, 24)
++#define CA_SF_TMR_CLK_MSK		GENMASK(27, 24)
+ #define CA_SF_TMR_CLK(clk)		(((clk) << 24) & CA_SF_TMR_CLK_MSK)
++#define CA_SF_TMR_PIPE_LAT(lat)		(((lat) << 28) & GENMASK(29, 28))
+ 
+ #define CA_SFLASH_IND_WRITE		0
+ #define CA_SFLASH_IND_READ		1
+@@ -167,8 +168,44 @@ enum access_type {
  	WR_ACCESS,
  };
  
@@ -10,24 +21,35 @@ index f00df93a..9a328da4 100644
 + * Differences of the controller in the Realtek RTL9607DQ (Taurus): the busy
 + * flag also covers bit 16, the extended access register takes the length of
 + * the whole data phase, a command without data is started as a write, and
-+ * the timing register must keep its reset value.
++ * the read pipe latency must stay at its reset value 1: with 0 the reads
++ * come back corrupt.
 + */
 +struct ca_sflash_soc {
 +	u32 busy_mask;
 +	bool full_data_count;
 +	bool cmd_as_write;
-+	bool keep_timing;
++	u32 timing;
 +};
 +
++/* Minimize flash timing, value: 0x07010101 */
 +static const struct ca_sflash_soc ca_sflash_presidio = {
 +	.busy_mask = CA_FLASH_ASR_IND_START_EN,
++	.timing = CA_SF_TMR_CLK(0x07) | CA_SF_TMR_SETUP(0x01) |
++		  CA_SF_TMR_HOLD(0x01) | CA_SF_TMR_IDLE(0x01),
 +};
 +
 +static const struct ca_sflash_soc ca_sflash_rtl9607dq = {
 +	.busy_mask = CA_FLASH_ASR_IND_START_EN | BIT(16),
 +	.full_data_count = true,
 +	.cmd_as_write = true,
-+	.keep_timing = true,
++	/*
++	 * Clock width 8: a faster clock than the 0-7 divider (7 = 20 MHz),
++	 * not documented by Realtek but verified on this SoC with pipe latency
++	 * 1 and 2; 1 is the middle of that window. 20 clocks idle/hold/setup.
++	 */
++	.timing = CA_SF_TMR_PIPE_LAT(1) | CA_SF_TMR_CLK(0x08) |
++		  CA_SF_TMR_SETUP(0x14) | CA_SF_TMR_HOLD(0x14) |
++		  CA_SF_TMR_IDLE(0x14),
 +};
 +
  struct ca_sflash_priv {
@@ -36,16 +58,145 @@ index f00df93a..9a328da4 100644
  	u8 rx_width;
  	u8 tx_width;
  };
-@@ -223,7 +248,7 @@ static int _ca_sflash_wait_for_not_busy(struct ca_sflash_priv *priv)
+@@ -218,18 +255,29 @@ static int ca_sflash_set_mode(struct udevice *dev, uint mode)
+ 	return 0;
+ }
+ 
++/*
++ * Every 4 data bytes are one access, which normally completes within a few
++ * polls: read the timer only every 1024 polls, not on each one.
++ */
+ static int _ca_sflash_wait_for_not_busy(struct ca_sflash_priv *priv)
+ {
++	ulong start = 0;
++	unsigned int n;
  	u32 asr;
  
- 	if (readl_poll_timeout(&priv->regs->asr, asr,
+-	if (readl_poll_timeout(&priv->regs->asr, asr,
 -			       !(asr & CA_FLASH_ASR_IND_START_EN),
-+			       !(asr & priv->soc->busy_mask),
- 			       CA_SFLASH_BUSY_TIMEOUT_US)) {
- 		pr_err("busy timeout (stat:%#x)\n", asr);
+-			       CA_SFLASH_BUSY_TIMEOUT_US)) {
+-		pr_err("busy timeout (stat:%#x)\n", asr);
+-		return -1;
++	for (n = 1; ; n++) {
++		asr = readl(&priv->regs->asr);
++		if (!(asr & priv->soc->busy_mask))
++			return 0;
++		if (n % 1024)
++			continue;
++		if (!start)
++			start = timer_get_us();
++		else if (timer_get_us() - start > CA_SFLASH_BUSY_TIMEOUT_US)
++			break;
+ 	}
+-
+-	return 0;
++	pr_err("busy timeout (stat:%#x)\n", asr);
++	return -1;
+ }
+ 
+ static int _ca_sflash_wait_cmd(struct ca_sflash_priv *priv,
+@@ -237,13 +285,11 @@ static int _ca_sflash_wait_cmd(struct ca_sflash_priv *priv,
+ {
+ 	if (type == WR_ACCESS) {
+ 		/* Enable write access and start the sflash indirect access */
+-		clrsetbits_le32(&priv->regs->asr, GENMASK(31, 0),
+-				CA_FLASH_ASR_WR_ACCESS_EN
+-				| CA_FLASH_ASR_IND_START_EN);
++		writel(CA_FLASH_ASR_WR_ACCESS_EN | CA_FLASH_ASR_IND_START_EN,
++		       &priv->regs->asr);
+ 	} else if (type == RD_ACCESS) {
+ 		/* Start the sflash indirect access */
+-		clrsetbits_le32(&priv->regs->asr, GENMASK(31, 0),
+-				CA_FLASH_ASR_IND_START_EN);
++		writel(CA_FLASH_ASR_IND_START_EN, &priv->regs->asr);
+ 	} else {
+ 		printf("%s: !error access type.\n", __func__);
  		return -1;
-@@ -421,6 +446,7 @@ static int _ca_sflash_issue_cmd(struct ca_sflash_priv *priv,
+@@ -332,19 +378,18 @@ static int _ca_sflash_write(struct ca_sflash_priv *priv,
+ 			    u8 *buf, unsigned int data_len)
+ {
+ 	u32 reg_data;
+-	int len;
++	int len, i;
+ 
+ 	len = data_len;
+ 	while (len > 0) {
+-		reg_data = buf[0]
+-			| (buf[1] << 8)
+-			| (buf[2] << 16)
+-			| (buf[3] << 24);
++		/* the last word may be short: never read past the buffer */
++		reg_data = 0;
++		for (i = 0; i < 4 && i < len; i++)
++			reg_data |= (u32)buf[i] << (8 * i);
+ 
+ 		debug("%s: reg_data=%#08x\n",
+ 		      __func__, reg_data);
+-		/* Fill data */
+-		clrsetbits_le32(&priv->regs->dr, GENMASK(31, 0), reg_data);
++		writel(reg_data, &priv->regs->dr);
+ 
+ 		if (_ca_sflash_wait_cmd(priv, WR_ACCESS))
+ 			return -1;
+@@ -364,25 +409,19 @@ static int _ca_sflash_access_data(struct ca_sflash_priv *priv,
+ 	unsigned int data_cnt = op->data.nbytes;
+ 	u64 addr_offset = op->addr.val;
+ 	u8 addr_cnt = op->addr.nbytes;
+-	u8 *data_buf = NULL;
+-	u8 *buf = NULL;
++	u8 *data_buf;
++	int ret;
+ 
+ 	if (op->data.dir == SPI_MEM_DATA_IN)
+ 		data_buf = (u8 *)op->data.buf.in;
+ 	else
+ 		data_buf = (u8 *)op->data.buf.out;
+ 
+-	if (data_cnt > CA_SF_EAR_DATA_CNT_MAX)
+-		buf = malloc(CA_SF_EAR_DATA_CNT_MAX);
+-	else
+-		buf = malloc(data_cnt);
+-
+ 	total_cnt = data_cnt;
+ 	while (total_cnt > 0) {
+ 		/* Fill address */
+ 		if (addr_cnt > 0)
+-			clrsetbits_le32(&priv->regs->adr,
+-					GENMASK(31, 0), (u32)addr_offset);
++			writel((u32)addr_offset, &priv->regs->adr);
+ 
+ 		if (total_cnt > CA_SF_EAR_DATA_CNT_MAX) {
+ 			len = CA_SF_EAR_DATA_CNT_MAX;
+@@ -393,22 +432,16 @@ static int _ca_sflash_access_data(struct ca_sflash_priv *priv,
+ 			len = total_cnt;
+ 		}
+ 
+-		memset(buf, 0, len);
+-		if (op->data.dir == SPI_MEM_DATA_IN) {
+-			if (_ca_sflash_read(priv, buf, len))
+-				break;
+-			memcpy(data_buf, buf, len);
+-		} else {
+-			memcpy(buf, data_buf, len);
+-			if (_ca_sflash_write(priv, buf, len))
+-				break;
+-		}
++		if (op->data.dir == SPI_MEM_DATA_IN)
++			ret = _ca_sflash_read(priv, data_buf, len);
++		else
++			ret = _ca_sflash_write(priv, data_buf, len);
++		if (ret)
++			break;
+ 
+ 		total_cnt -= len;
+ 		data_buf += len;
+ 	}
+-	if (buf)
+-		free(buf);
+ 
+ 	return total_cnt > 0 ? -1 : 0;
+ }
+@@ -421,6 +454,7 @@ static int _ca_sflash_issue_cmd(struct ca_sflash_priv *priv,
  	u8 mio_width;
  	unsigned int data_cnt = op->data.nbytes;
  	u64 addr_offset = op->addr.val;
@@ -53,7 +204,7 @@ index f00df93a..9a328da4 100644
  
  	/* Set the access register */
  	clrsetbits_le32(&priv->regs->ar,
-@@ -443,12 +469,20 @@ static int _ca_sflash_issue_cmd(struct ca_sflash_priv *priv,
+@@ -443,12 +477,20 @@ static int _ca_sflash_issue_cmd(struct ca_sflash_priv *priv,
  				GENMASK(31, 0), CA_SF_EAR_OP(op->cmd.opcode)
  				| CA_SF_EAR_DUMY_CNT(dummy_cnt * 8 - 1)
  				| CA_SF_EAR_ADDR_CNT(addr_cnt - 1)
@@ -76,7 +227,7 @@ index f00df93a..9a328da4 100644
  			return -1;
  	} else { /* reset_op, wr_enable, wr_disable */
  		setbits_le32(&priv->regs->ar,
-@@ -472,7 +506,8 @@ static int _ca_sflash_issue_cmd(struct ca_sflash_priv *priv,
+@@ -472,7 +514,8 @@ static int _ca_sflash_issue_cmd(struct ca_sflash_priv *priv,
  						(u32)addr_offset);
  		}
  
@@ -86,17 +237,19 @@ index f00df93a..9a328da4 100644
  			return -1;
  	}
  	/* elapse 10us before issuing any other command */
-@@ -514,6 +549,9 @@ static void ca_sflash_init(struct ca_sflash_priv *priv)
+@@ -514,23 +557,31 @@ static void ca_sflash_init(struct ca_sflash_priv *priv)
  	debug("%s: FLASH_TYPE reg=%#x\n",
  	      __func__, readl(&priv->regs->tr));
  
-+	if (priv->soc->keep_timing)
-+		return;
-+
- 	/* Minimize flash timing, value: 0x07010101 */
- 	clrsetbits_le32(&priv->regs->tmr,
- 			GENMASK(31, 0),
-@@ -525,12 +563,26 @@ static void ca_sflash_init(struct ca_sflash_priv *priv)
+-	/* Minimize flash timing, value: 0x07010101 */
+-	clrsetbits_le32(&priv->regs->tmr,
+-			GENMASK(31, 0),
+-			CA_SF_TMR_CLK(0x07)
+-			| CA_SF_TMR_SETUP(0x01)
+-			| CA_SF_TMR_HOLD(0x01)
+-			| CA_SF_TMR_IDLE(0x01));
++	writel(priv->soc->timing, &priv->regs->tmr);
+ 	debug("%s: FLASH_TIMING reg=%#x\n",
  	      __func__, readl(&priv->regs->tmr));
  }
  
@@ -123,15 +276,28 @@ index f00df93a..9a328da4 100644
  	/* Map the registers */
  	ret = dev_read_resource_byname(dev, "sflash-regs", &res);
  	if (ret) {
-@@ -548,6 +600,7 @@ static int ca_sflash_probe(struct udevice *dev)
+@@ -547,7 +598,20 @@ static int ca_sflash_probe(struct udevice *dev)
+ 	return 0;
  }
  
++/* Only the data phase runs multi-IO (MIO_INF_DC): no quad address or dummy */
++static bool ca_sflash_supports_op(struct spi_slave *slave,
++				  const struct spi_mem_op *op)
++{
++	if (op->cmd.buswidth > 1 || op->addr.buswidth > 1 ||
++	    op->dummy.buswidth > 1)
++		return false;
++
++	return spi_mem_default_supports_op(slave, op);
++}
++
  static const struct spi_controller_mem_ops ca_sflash_mem_ops = {
 +	.adjust_op_size = ca_sflash_adjust_op_size,
++	.supports_op = ca_sflash_supports_op,
  	.exec_op = ca_sflash_exec_op,
  };
  
-@@ -560,7 +613,8 @@ static const struct dm_spi_ops ca_sflash_ops = {
+@@ -560,7 +624,8 @@ static const struct dm_spi_ops ca_sflash_ops = {
  };
  
  static const struct udevice_id ca_sflash_ids[] = {

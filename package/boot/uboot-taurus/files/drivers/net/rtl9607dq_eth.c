@@ -84,6 +84,10 @@
 
 /* external MDIO master */
 #define MDIO_CFG		0x00
+#define  MDIO_CFG_MANUAL	BIT(0)
+#define  MDIO_CFG_PRESCALE	GENMASK(31, 16)
+/* MDC = 125 MHz / (2 * prescale): 4 MHz, the MDIO_CFG value read on stock */
+#define MDIO_PRESCALE_4MHZ	(125000 / (2 * 4000))
 #define MDIO_ADDR		0x04
 #define  MDIO_ADDR_PHY		GENMASK(4, 0)
 #define  MDIO_ADDR_REG		GENMASK(12, 8)
@@ -529,16 +533,29 @@ static void xram_wr(struct ni_priv *priv, u32 word, u32 val)
 	writel(val, priv->xram + word * 4);
 }
 
+/* copy @nwords 32-bit words from @word of the RX region, which wraps */
+static void xram_rx_copy(struct ni_priv *priv, void *dst, u32 word, u32 nwords)
+{
+	u32 first = min(nwords, (RX_TOP + 1) * 2 - word);
+
+	memcpy_fromio(dst, priv->xram + word * 4, first * 4);
+	if (nwords > first)
+		memcpy_fromio(dst + first * 4, priv->xram + RX_BASE * 8,
+			      (nwords - first) * 4);
+}
+
 static int ni_recv(struct udevice *dev, int flags, uchar **packetp)
 {
 	struct ni_priv *priv = dev_get_priv(dev);
-	u32 rd, wr, word, hdr, status, next_link, len, i;
+	u32 rd, wr, word, hdr, status, next_link, len;
 	u32 *buf = (u32 *)priv->rx_buf;
 
 	rd = ni_rd(priv, NI_XRAM_CPU_CFG_RX) & NI_XRAM_PTR_MASK;
 	wr = ni_rd(priv, NI_XRAM_CPU_STA_RX) & NI_XRAM_PTR_MASK;
 	if (rd == wr)
 		return -EAGAIN;
+	/* the XRAM is normal memory: read it only after the pointer */
+	rmb();
 
 	/* word 0 of a slot is unused */
 	word = xram_next(rd * 2, RX_BASE, RX_TOP);
@@ -561,10 +578,7 @@ static int ni_recv(struct udevice *dev, int flags, uchar **packetp)
 	word = xram_next(word, RX_BASE, RX_TOP);
 	word = xram_next(word, RX_BASE, RX_TOP);
 
-	for (i = 0; i <= len / 4; i++) {
-		buf[i] = xram_rd(priv, word);
-		word = xram_next(word, RX_BASE, RX_TOP);
-	}
+	xram_rx_copy(priv, buf, word, len / 4 + 1);
 
 	ni_wr(priv, NI_XRAM_CPU_CFG_RX, next_link);
 
@@ -619,6 +633,8 @@ static int ni_send(struct udevice *dev, void *packet, int length)
 		word = xram_next(word, TX_BASE, TX_TOP);
 	}
 
+	/* the frame is in normal memory: complete it before the doorbell */
+	wmb();
 	ni_wr(priv, NI_XRAM_CPU_CFG_TX, next_link);
 
 	return 0;
@@ -710,9 +726,10 @@ static int ni_probe(struct udevice *dev)
 	if (ret)
 		return ret;
 
-	/* MDC divider of the external MDIO master */
-	val = readl(priv->mdio + MDIO_CFG);
-	writel(val | 0x00280000, priv->mdio + MDIO_CFG);
+	/* MDC of the external MDIO master */
+	val = readl(priv->mdio + MDIO_CFG) & ~MDIO_CFG_PRESCALE;
+	writel(val | FIELD_PREP(MDIO_CFG_PRESCALE, MDIO_PRESCALE_4MHZ) |
+	       MDIO_CFG_MANUAL, priv->mdio + MDIO_CFG);
 
 	ret = readl_poll_timeout(priv->ni + NI_HV_INIT_DONE, val,
 				 val & NI_HV_INIT_DONE_NI, 500000);
@@ -721,6 +738,7 @@ static int ni_probe(struct udevice *dev)
 
 	ni_wr(priv, NI_HV_INTF_RST, 0);
 
+	/* the PHYs negotiate while the boot delay runs */
 	return ni_connect_ports(dev);
 }
 

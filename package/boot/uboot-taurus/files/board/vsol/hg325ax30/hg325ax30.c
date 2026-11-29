@@ -42,7 +42,23 @@ static struct mm_region hg325ax30_mem_map[] = {
 		/* peripherals, 32-bit alias of the 0x4_f4xx_xxxx window */
 		.virt = 0xe0000000UL,
 		.phys = 0xe0000000UL,
-		.size = SZ_512M,
+		.size = 0xf4500000UL - 0xe0000000UL,
+		.attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) |
+			 PTE_BLOCK_NON_SHARE
+	}, {
+		/*
+		 * The Ethernet packet buffer (XRAM) is plain SRAM: as normal
+		 * non-cacheable memory it is copied with 64-bit bursts.
+		 */
+		.virt = 0xf4500000UL,
+		.phys = 0xf4500000UL,
+		.size = SZ_8K,
+		.attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL_NC) |
+			 PTE_BLOCK_NON_SHARE
+	}, {
+		.virt = 0xf4502000UL,
+		.phys = 0xf4502000UL,
+		.size = 0x100000000UL - 0xf4502000UL,
 		.attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) |
 			 PTE_BLOCK_NON_SHARE
 	}, {

@@ -30,8 +30,8 @@
 		compatible = "spi-nand";
 		reg = <0>;
 		spi-max-frequency = <25000000>;
-		spi-tx-bus-width = <1>;
-		spi-rx-bus-width = <2>;
+		spi-tx-bus-width = <4>;
+		spi-rx-bus-width = <4>;
 
 		partitions {
 			compatible = "fixed-partitions";
@@ -64,16 +64,6 @@
 				label = "boot_rest";
 				reg = <0x1c0000 0x40000>;
 				read-only;
-			};
-
-			partition@280000 {
-				label = "env";
-				reg = <0x280000 0x40000>;
-			};
-
-			partition@2c0000 {
-				label = "env2";
-				reg = <0x2c0000 0x40000>;
 			};
 
 			partition@300000 {
