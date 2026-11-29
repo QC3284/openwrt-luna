@@ -34,6 +34,8 @@
 #define  SF_AC_EXTENDED			0xfU	/* counts from FLASH_SF_EXT_ACCESS */
 #define  SF_FORCE_TERM			BIT_32(12)
 #define  SF_FORCE_BURST			BIT_32(13)
+#define  SF_MIO_DATA			BIT_32(24)	/* multi-IO for the data phase */
+#define  SF_MIO_QUAD			(2U << 30)
 #define FLASH_SF_EXT_ACCESS		(TAURUS_QSPI_BASE + 0x34)
 #define  SF_EXT_DATA_COUNT(n)		(((uint32_t)(n) & 0x1fffU) << 8)
 #define  SF_EXT_ADDR_COUNT(n)		(((uint32_t)(n) & 0x7U) << 21)
@@ -42,16 +44,24 @@
 #define  SF_EXT_DIR_RD_CMD_EN		BIT_32(31)
 #define FLASH_SF_ADDRESS		(TAURUS_QSPI_BASE + 0x38)
 #define FLASH_SF_DATA			(TAURUS_QSPI_BASE + 0x3c)
+#define FLASH_SF_TIMING			(TAURUS_QSPI_BASE + 0x40)
+/*
+ * Clock width 8: LS_AXI / 2 = 100 MHz, the fastest setting of the
+ * controller; read pipe latency 1, 20 clocks idle/hold/setup. The
+ * reset value runs the flash at LS_AXI / 18 = 11 MHz.
+ */
+#define  SF_TIMING_100MHZ		0x18141414U
 
 static int qspi_start(void)
 {
+	uint64_t timeout = timeout_init_us(200000U);
+
 	mmio_write_32(FLASH_FLASH_ACCESS_START, SFLASH_REG_REQ);
-	for (unsigned int n = 200000; n > 0U; n--) {
+	do {
 		if ((mmio_read_32(FLASH_FLASH_ACCESS_START) &
 		     (SFLASH_BUSY | SFLASH_REG_REQ)) == 0U)
 			return 0;
-		udelay(1);
-	}
+	} while (!timeout_elapsed(timeout));
 	return -ETIMEDOUT;
 }
 
@@ -76,7 +86,9 @@ static int qspi_extended(const struct spi_mem_op *op)
 		return -EINVAL;
 
 	mmio_write_32(FLASH_SF_ACCESS, SF_AC_CODE(SF_AC_EXTENDED) |
-		      (len > 4U ? SF_FORCE_BURST : 0U));
+		      (len > 4U ? SF_FORCE_BURST : 0U) |
+		      (op->data.buswidth == SPI_MEM_BUSWIDTH_4_LINE ?
+		       SF_MIO_QUAD | SF_MIO_DATA : 0U));
 	mmio_write_32(FLASH_SF_EXT_ACCESS, SF_EXT_DIR_RD_CMD_EN | op->cmd.opcode |
 		      SF_EXT_DATA_COUNT(len - 1U) | SF_EXT_ADDR_COUNT(naddr - 1U) |
 		      (ndummy ? SF_EXT_DUMMY_COUNT(8U * ndummy - 1U) : SF_EXT_NO_DUMMY));
@@ -98,8 +110,11 @@ static int qspi_extended(const struct spi_mem_op *op)
 
 static int taurus_qspi_exec_op(const struct spi_mem_op *op)
 {
+	/* multi-IO only in the data phase, of the cache reads */
 	if (op->cmd.buswidth > 1U || op->addr.buswidth > 1U ||
-	    op->dummy.buswidth > 1U || op->data.buswidth > 1U)
+	    op->dummy.buswidth > 1U ||
+	    (op->data.buswidth > 1U &&
+	     op->cmd.opcode != SPI_NAND_OP_READ_FROM_CACHE_4X))
 		return -ENOTSUP;
 
 	switch (op->cmd.opcode) {
@@ -123,6 +138,7 @@ static int taurus_qspi_exec_op(const struct spi_mem_op *op)
 	case SPI_NAND_OP_GET_FEATURE:
 	case SPI_NAND_OP_READ_ID:
 	case SPI_NAND_OP_READ_FROM_CACHE:
+	case SPI_NAND_OP_READ_FROM_CACHE_4X:
 		return qspi_extended(op);
 	default:
 		/* no program, erase, write-enable or set-feature */
@@ -142,12 +158,12 @@ static void taurus_qspi_release_bus(void)
 
 static int taurus_qspi_set_speed(unsigned int hz)
 {
-	return 0;	/* the clock BL1 set up */
+	return 0;	/* fixed 100 MHz, set in taurus_qspi_init() */
 }
 
 static int taurus_qspi_set_mode(unsigned int mode)
 {
-	return mode == 0U ? 0 : -ENOTSUP;
+	return (mode & ~SPI_RX_QUAD) == 0U ? 0 : -ENOTSUP;
 }
 
 static const struct spi_bus_ops taurus_qspi_ops = {
@@ -172,6 +188,7 @@ int taurus_qspi_init(void)
 	 * with which page-sized burst reads return zeros.
 	 */
 	mmio_write_32(FLASH_TYPE, FLASH_TYPE_PIN);
+	mmio_write_32(FLASH_SF_TIMING, SF_TIMING_100MHZ);
 
 	ret = fdt_create(fdt, sizeof(fdt));
 	ret |= fdt_finish_reservemap(fdt);
@@ -179,7 +196,8 @@ int taurus_qspi_init(void)
 	ret |= fdt_begin_node(fdt, "spi");
 	ret |= fdt_begin_node(fdt, "flash@0");
 	ret |= fdt_property_u32(fdt, "reg", 0);
-	ret |= fdt_property_u32(fdt, "spi-max-frequency", 25000000);
+	ret |= fdt_property_u32(fdt, "spi-max-frequency", 100000000);
+	ret |= fdt_property_u32(fdt, "spi-rx-bus-width", 4);
 	ret |= fdt_end_node(fdt);
 	ret |= fdt_end_node(fdt);
 	ret |= fdt_end_node(fdt);
@@ -195,5 +213,8 @@ int plat_get_spi_nand_data(struct spinand_device *device)
 	device->nand_dev->page_size = TAURUS_NAND_PAGE_SIZE;
 	device->nand_dev->block_size = TAURUS_NAND_BLOCK_SIZE;
 	device->nand_dev->size = TAURUS_NAND_SIZE;
+	/* 1-1-4 cache read; the FM25S01A needs no quad-enable bit */
+	device->spi_read_cache_op.cmd.opcode = SPI_NAND_OP_READ_FROM_CACHE_4X;
+	device->spi_read_cache_op.data.buswidth = SPI_MEM_BUSWIDTH_4_LINE;
 	return 0;
 }
