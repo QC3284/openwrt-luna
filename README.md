@@ -10,9 +10,9 @@ OLT.
 Unlike a bridge-only ONU, this is a **router**: it does PPPoE/IPoE, NAT, DHCP, IPv6
 prefix delegation, firewalling and Wi-Fi itself.
 
-The boot chain is open too, apart from the mask ROM (BL1) and BL2, which holds
-the closed DDR3 training: BL31 is mainline Trusted Firmware-A v2.14 and BL33 is
-mainline U-Boot 2026.10.
+The boot chain is open too, apart from the mask ROM (BL1): BL2 and BL31 are
+Trusted Firmware-A v2.14, BL2 with its own DDR3 training, and BL33 is mainline
+U-Boot 2026.10. Power-on to working LAN ports takes about 20 s.
 
 **Before you start:** installing removes the stock firmware from the flash. The
 only way back is a full flash backup, so take one first, and read
@@ -38,7 +38,7 @@ your ISP credentials and factory calibration: keep it private.
 - [How it works](#how-it-works)
 - [Stock firmware compared](#stock-firmware-compared) and [Measured performance](#measured-performance)
 - [Flash layout](#flash-layout) and [Installation](#installation), with the
-  [open bootloaders](#6-install-the-open-bootloaders)
+  [open bootloaders](#4-install-the-open-bootloaders)
 - [Configuration](#configuration), [Updates](#updates), [Back to stock](#back-to-stock) and [Recovery](#recovery)
 - [Diagnostics](#diagnostics) and [Building](#building)
 - [Credits and license](#credits-and-license)
@@ -59,8 +59,10 @@ your ISP credentials and factory calibration: keep it private.
 | LEDs, buttons, temperature sensors | PON, LOS, Internet, LAN, phone and USB LEDs follow their state |
 | LuCI, `sysupgrade`, statistics | Status pages for the PON and voice, collectd graphs |
 | Install to flash and `sysupgrade` | One OpenWrt image; the stock volumes are removed and their space goes to `rootfs_data` |
-| TF-A v2.14 BL31 and U-Boot 2026.10 | All four cores, `reboot`, TFTP on lan1 to lan4, boot counter after a sysupgrade |
-| Bootloader fallback | A broken `fip0` boots the vendor bootloaders in `fip1` within 23 s |
+| TF-A v2.14 BL2 and BL31, U-Boot 2026.10 | DDR3 training in BL2, all four cores, `reboot`, TFTP on lan1 to lan4, boot counter after a sysupgrade |
+| Bootloader fallback | A boot that does not finish starts the vendor bootloaders in `fip1` |
+| Fast boot | About 20 s from power-on to the LAN ports, with the 3 s boot delay |
+| SoC drivers | Hardware RNG, CPU frequency scaling, OTP, I2C, pin control, interrupt controllers, crypto engine |
 
 ### Implemented, needs testing
 
@@ -70,6 +72,8 @@ your ISP credentials and factory calibration: keep it private.
 | Up to 5 APs per radio | Two per radio are tested; three or more are not |
 | TR-069 client (`cwmpd`) | Provisioning code is in, not tested against an ACS |
 | EPON | The EPON code is carried in `xpon-agent`; not tested on this board |
+| Dying gasp on a power cut | Armed; the alarm reaching the OLT has not been observed yet |
+| Crypto engine | Passes the kernel self-tests, but ranks below the CPU's AES instructions, so the kernel does not use it by default |
 
 ### Known limits
 
@@ -78,7 +82,6 @@ your ISP credentials and factory calibration: keep it private.
 | Wi-Fi clients are not offloaded downstream | The hardware table only knows wired LAN ports, so those flows stay on the CPU |
 | Routed Wi-Fi traffic runs on the CPU | About 300 Mbit/s today; see [Measured performance](#measured-performance) |
 | GPON identity is configuration, not factory data | Serial and password are seeded from the stock configuration on the first boot |
-| BL2 is the vendor's | It holds the DDR3 training, for which there is no source |
 | The FXS firmware is not in the repository | The vendor files cannot be redistributed; the build takes them from your own unit |
 
 ## Features
@@ -95,9 +98,15 @@ your ISP credentials and factory calibration: keep it private.
   call quality and line tests.
 - Per-board factory data in a raw flash partition (`static_conf`) that survives a
   broken UBI volume.
-- Open BL31 and BL33: TF-A v2.14 with PSCI for the four cores, and U-Boot 2026.10
-  with its environment in UBI, TFTP on every LAN port, and a boot counter that
-  stops at the prompt when a new image fails three times.
+- Open BL2, BL31 and BL33: TF-A v2.14 with its own DDR3 training and PSCI for the
+  four cores, and U-Boot 2026.10 with its environment in UBI, UBI fastmap, TFTP
+  on every LAN port at 24 MiB/s, and a boot counter that stops at the prompt
+  when a new image fails three times.
+- A fast boot: the SPI NAND at 100 MHz with quad reads from BL2 to Linux, an
+  LZ4 kernel, an EROFS root file system and the hardware RNG for early entropy.
+- Drivers for the SoC blocks: CPU frequency scaling (333 to 1000 MHz), resets,
+  interrupt controllers, pin control, I2C, the OTP and chip identification
+  (through BL31), the crypto engine and the LED controller.
 - LuCI with PON status, OMCI MIB views, voice, statistics and a package manager.
 
 ## How it works
@@ -113,13 +122,14 @@ over the xPON generic netlink family. Wi-Fi uses `mac80211` with `rtw89`.
 The FXS port uses an ASoC SSP driver, a SLIC SPI driver and the `udsp-slic-dxs`
 plug-in.
 
-At power-on the mask ROM (BL1) starts the vendor BL2, which trains the DRAM and
-loads BL31 from the active FIP, `fip0`. BL2 loads nothing else, so our BL31 reads
-BL33 (U-Boot) from the same FIP itself. U-Boot boots the OpenWrt FIT from
-`ubi_k0`. The FIP's certificate chain is checked, but the SoC has no root key
-burnt in, so a chain signed with your own keys is accepted. BL2 arms a 23 s
-watchdog that U-Boot stops: if BL31 or U-Boot hangs, BL2 boots the standby FIP,
-`fip1`, which keeps the vendor BL31 and U-Boot.
+At power-on the mask ROM (BL1) starts our BL2 from the active FIP, `fip0`. BL2
+trains the DDR3 and loads BL31 and BL33 (U-Boot) from `fip0`; U-Boot boots the
+OpenWrt FIT from the `kernel` UBI volume. The FIP's certificate chain is
+checked, but the SoC has no root key burnt in, so a chain signed with your own
+keys is accepted. BL2 arms a 23 s watchdog that U-Boot stops, and marks every
+boot: when the previous boot did not finish, BL2 starts the vendor BL2 from the
+standby FIP, `fip1`, which boots the vendor BL31 and U-Boot. BL31 also reads
+the non-secure part of the OTP for Linux.
 
 ## Stock firmware compared
 
@@ -133,10 +143,10 @@ The stock firmware is VSOL's V1.0.00 (builds of August 2026) on the same hardwar
 | Base system | Closed vendor build, vendor kernel and web interface | OpenWrt, Linux 6.18, musl, LuCI |
 | Source | Vendor drivers are binary or vendor GPL drops | All drivers and daemons are source |
 | Management | Vendor web interface, TR-069 | LuCI, ubus, SSH, `cwmpd` for TR-069 |
-| Bootloaders | Vendor BL2, BL31 (TF-A 1.5) and U-Boot 2022.10 | Vendor BL2, TF-A v2.14 BL31, U-Boot 2026.10 |
+| Bootloaders | Vendor BL2, BL31 (TF-A 1.5) and U-Boot 2022.10 | TF-A v2.14 BL2 and BL31, U-Boot 2026.10 |
 | Updates | Vendor images in slot A or B | `sysupgrade` from the shell or LuCI, settings kept |
 | Packages | Fixed | `apk` package manager |
-| Flash | UBI with two image slots | One image; `rootfs_data` has 82 MiB |
+| Flash | UBI with two image slots | One image; `rootfs_data` has about 78 MiB |
 
 ### PON stack
 
@@ -179,7 +189,10 @@ The stock firmware is VSOL's V1.0.00 (builds of August 2026) on the same hardwar
 
 | Test | Result |
 | --- | --- |
-| GPON, Airtel Fiber | O5 about 32 s after boot, rx -20.8 to -25.5 dBm, downstream FEC on |
+| Boot, power-on to the LAN ports | About 20 s with the 3 s boot delay (about 44 s before the boot work) |
+| GPON, Airtel Fiber | O5 about 32 s after boot, rx -20.1 to -25.5 dBm, downstream FEC on |
+| SPI NAND read | About 7 MiB/s in Linux, 5.4 MiB/s in U-Boot |
+| TFTP in U-Boot | 24 MiB/s |
 | lan3, 1 Gbit/s | 943 Mbit/s in, about 790 Mbit/s out with no retransmits |
 | lan4, 2.5 Gbit/s | About 1.05 to 1.1 Gbit/s both ways |
 | Jumbo frames, 9000 bytes | 990 Mbit/s in, 952 Mbit/s out |
@@ -191,19 +204,18 @@ Numbers come from iperf3 and ISP speedtests on one unit and depend on the line.
 
 ## Flash layout
 
-The SPI NAND holds a boot partition, two U-Boot environments, a small raw
-factory partition and one UBI device.
+The SPI NAND holds a boot partition, a small raw factory partition and one UBI
+device.
 
 | Area | Purpose |
 | --- | --- |
 | `boot` (0x0, 2 MiB) | GPT, BL1 data, `fip0` (0x40000, 768 KiB: BL2, our BL31 and U-Boot) and `fip1` (0x100000: the vendor FIP, never written) |
-| `env`, `env2` | The vendor U-Boot's environment, used only when `fip1` boots |
 | `static_conf` (0x300000, 256 KiB) | Factory data: MACs, GPON serial, optics calibration, a copy of stock `ubi_Config` |
-| `ubi_device` | UBI: `ubi_DTB0`, `ubi_k0` (OpenWrt FIT, 6 MiB), `rootfs` (squashfs), `rootfs_data` (UBIFS overlay), `ubootenv` and `ubootenv2` (our U-Boot's environment) |
+| `ubi_device` | UBI: `kernel` (OpenWrt FIT), `rootfs` (EROFS), `rootfs_data` (UBIFS overlay), `ubootenv` and `ubootenv2` (our U-Boot's environment) |
 
 Linux shows `boot` as one partition; U-Boot splits it so that only `fip0` can be
-written. The vendor U-Boot in `fip1` still reads `ubi_k0` and `ubi_DTB0`, so both
-stay, and `ubi_k0` keeps its 6 MiB.
+written. The vendor U-Boot in `fip1` boots only `ubi_k0`, which OpenWrt does not
+use: it is the way back to a prompt, not to OpenWrt.
 
 ## Installation
 
@@ -251,7 +263,36 @@ The initramfs boots to a root shell on the console, and SSH works as
 `root@192.168.1.1`. If the boot stops at `smp: Bringing up secondary CPUs`,
 power off fully and try again.
 
-### 4. Install to flash
+### 4. Install the open bootloaders
+
+OpenWrt boots only from our U-Boot: the first install removes the stock
+volumes, `ubi_k0` too, which is all the vendor U-Boot can boot. Write our FIP
+to `fip0` first. Stop the vendor U-Boot with **Ctrl+A**:
+
+```text
+tftpboot 0x05000000 hg325ax30-fip0.bin
+nand erase 0x40000 0xc0000
+nand write 0x05000000 0x40000 ${filesize}
+reset
+```
+
+The board now prints `BL2: v2.14.0`, `BL31: v2.14.0` and `U-Boot 2026.10 ...
+hg325ax30`, finds no OpenWrt yet and stops at its prompt. `fip1` is not
+touched: if the new FIP does not come up, the next power-on boots the vendor
+bootloaders from `fip1` and you can write `fip0` again.
+
+### 5. Install to flash
+
+At the prompt of our U-Boot, boot the initramfs (`tftp` is ambiguous here, use
+`tftpboot`):
+
+```text
+tftpboot 5000000 hg325ax30-initramfs.bin
+```
+
+```text
+bootm 5000000
+```
 
 From the RAM image, fetch the sysupgrade file, check its checksum and flash it:
 
@@ -261,32 +302,17 @@ sha256sum hg325ax30-sysupgrade.bin
 sysupgrade -n -v /tmp/hg325ax30-sysupgrade.bin
 ```
 
-The first flash removes the stock volumes (`ubi_Config`, `ubi_DTB1`, `ubi_k1`,
-`ubi_r0`, `ubi_r1`, `ubi_framework1/2`, `ubi_apps`), creates `ubootenv` and
-`ubootenv2`, writes `ubi_k0` and creates `rootfs` and `rootfs_data`. The PON LOS
-LED blinks while the image is written. Do not cut power. The vendor U-Boot boots
-the new image from `ubi_k0`.
+The first flash removes the stock volumes (`ubi_Config`, `ubi_DTB0`,
+`ubi_DTB1`, `ubi_k0`, `ubi_k1`, `ubi_r0`, `ubi_r1`, `ubi_framework1/2`,
+`ubi_apps`), creates `ubootenv` and `ubootenv2`, and writes `kernel`, `rootfs`
+and `rootfs_data`. The PON LOS LED blinks while the image is written. Do not cut
+power.
 
-### 5. First boot
+### 6. First boot
 
 The board comes up at `192.168.1.1`. Set a root password, then connect the fibre.
 The first boot seeds the GPON serial and password from the stock configuration
 kept in `static_conf`.
-
-### 6. Install the open bootloaders
-
-Stop the vendor U-Boot with **Ctrl+A** and write the FIP to `fip0` only:
-
-```text
-tftpboot 0x05000000 hg325ax30-fip0.bin
-nand erase 0x40000 0xc0000
-nand write 0x05000000 0x40000 ${filesize}
-reset
-```
-
-The board now prints `BL31: v2.14.0` and `U-Boot 2026.10 ... hg325ax30`, then
-boots OpenWrt. `fip1` is not touched: if the new FIP does not come up, BL2 boots
-the vendor bootloaders from `fip1` after 23 s and you can write `fip0` again.
 
 ## Configuration
 
@@ -368,9 +394,10 @@ left to boot.
   Load the initramfs over TFTP on any LAN port and flash a working image:
   `tftpboot ${loadaddr} hg325ax30-initramfs.bin` then `bootm ${loadaddr}`.
   `setenv bootcount 0; saveenv; reset` retries the normal boot.
-- **Our U-Boot or BL31 does not start:** BL2 boots the vendor bootloaders from
-  `fip1` after 23 s. Stop that U-Boot with Ctrl+A and write `fip0` again as in
-  [Install the open bootloaders](#6-install-the-open-bootloaders).
+- **Our bootloaders do not start:** BL2's watchdog resets the board after 23 s
+  and the next boot starts the vendor bootloaders from `fip1`. Stop that U-Boot
+  with Ctrl+A and write `fip0` again as in
+  [Install the open bootloaders](#4-install-the-open-bootloaders).
 - **Lost factory data:** restore `static_conf` from your backup.
 - **Wi-Fi or LAN stuck at boot:** power off fully (not a warm reboot) and wait
   5 seconds.
@@ -385,6 +412,9 @@ omcictl                                     # OMCI state
 logread | grep -i hostapd                   # Wi-Fi
 cat /sys/kernel/debug/cortina-ni/ppe_entries   # offloaded flows
 ethtool -S eth0 | grep l3fe                # offload counters
+cat /sys/kernel/debug/cortina-gpon/status  # ranging, OMCI, optics, dying gasp (mount debugfs first)
+cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq   # CPU clock
+cat /sys/devices/soc0/soc_id /sys/devices/soc0/revision        # chip and revision
 ```
 
 `xpon-report` collects one file with identifiers masked for bug reports.
