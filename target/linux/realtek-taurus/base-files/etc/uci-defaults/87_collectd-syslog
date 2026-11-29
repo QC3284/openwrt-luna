@@ -1,0 +1,9 @@
+#!/bin/sh
+# collectd logs to stderr without a log plugin, which procd records as errors
+[ -f /usr/lib/collectd/syslog.so ] || exit 0
+uci -q get luci_statistics.collectd_syslog >/dev/null || exit 0
+uci -q batch <<-EOT
+	set luci_statistics.collectd_syslog.enable='1'
+	commit luci_statistics
+EOT
+exit 0
