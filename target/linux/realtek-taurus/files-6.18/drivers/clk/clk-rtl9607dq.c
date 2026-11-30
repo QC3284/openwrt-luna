@@ -256,6 +256,14 @@ static int rtl9607dq_cpu_divider_switch(void *data)
 	return rtl9607dq_cpu_unpark(data);
 }
 
+/*
+ * All four Cortex-A55 cores run from this one clock, so a switch moves every
+ * core onto F2C and back, and a CPLL relock leaves them on F2C for the lock
+ * time. The other cores wait in stop_machine() meanwhile, so none of them is
+ * executing while its clock source or divider changes. A divider-only switch
+ * is short (about 0.36 ms); a relock adds the 2 ms lock wait, which is why
+ * the OPPs avoid it.
+ */
 static int rtl9607dq_cpu_run_quiesced(cpu_stop_fn_t fn,
 				      struct rtl9607dq_cpu_switch *sw)
 {

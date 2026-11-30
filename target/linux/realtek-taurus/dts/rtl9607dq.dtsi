@@ -171,10 +171,13 @@
 		opp-shared;
 
 		/*
-		 * 333, 500 and 1000 MHz share the 1000 MHz CPLL setting and only
-		 * change the Cortex divider. 1100 and 1200 MHz relock the CPLL and
-		 * are above the 1000 MHz speed strap of the boards so far, so they
-		 * are boost only.
+		 * 333, 500 and 1000 MHz share the 1000 MHz CPLL of the speed strap and
+		 * differ only in the Cortex divider (3, 2, 1), so a change never relocks
+		 * the CPLL, which has no lock status bit. Realtek's RTL9617C clock
+		 * driver picks its rates the same way (400/600/1200 MHz on its
+		 * 1200 MHz CPLL). 1100 and 1200 MHz relock the CPLL above the
+		 * strap, so they are boost only. The CPU rail is fixed at 1.0 V
+		 * (vdd_cpu in the board DTS).
 		 */
 		opp-333333333 {
 			opp-hz = /bits/ 64 <333333333>;
@@ -247,7 +250,7 @@
 
 			trips {
 				cpu_passive: cpu-passive {
-					temperature = <85000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
