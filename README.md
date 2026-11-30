@@ -122,7 +122,8 @@ The FXS port uses an ASoC SSP driver, a SLIC SPI driver and the `udsp-slic-dxs`
 plug-in.
 
 At power-on the mask ROM (BL1) starts our BL2 from the active FIP, `fip0`. BL2
-trains the DDR3 and loads BL31 and BL33 (U-Boot) from `fip0`; U-Boot boots the
+trains the DDR3 and loads BL31 and BL33 (U-Boot, stored gzip-compressed and
+unpacked by TF-A's own zlib) from `fip0`; U-Boot boots the
 OpenWrt FIT from the `kernel` UBI volume. The FIP's certificate chain is
 checked, but the SoC has no root key burnt in, so a chain signed with your own
 keys is accepted. BL2 arms a 23 s watchdog that U-Boot stops, and marks every
@@ -208,7 +209,7 @@ device.
 
 | Area | Purpose |
 | --- | --- |
-| `boot` (0x0, 2 MiB) | GPT, BL1 data, `fip0` (0x40000, 768 KiB: BL2, our BL31 and U-Boot) and `fip1` (0x100000: the vendor FIP, never written) |
+| `boot` (0x0, 2 MiB) | GPT, BL1 data, `fip0` (0x40000, 768 KiB, 718 KiB in the GPT: BL2, our BL31 and the gzipped U-Boot, about 300 KiB free) and `fip1` (0x100000: the vendor FIP, never written) |
 | `static_conf` (0x300000, 256 KiB) | Factory data: MACs, GPON serial, optics calibration, a copy of stock `ubi_Config` |
 | `ubi_device` | UBI: `kernel` (OpenWrt FIT), `rootfs` (EROFS), `rootfs_data` (UBIFS overlay), `ubootenv` and `ubootenv2` (our U-Boot's environment) |
 
@@ -441,20 +442,23 @@ The FIP holds BL2, BL31, U-Boot and six certificates. BL2 and BL31 come from
 the `arm-trusted-firmware-taurus` package; BL2 trains the DDR3 itself and is
 installed padded to the size the mask ROM expects. U-Boot comes from the
 `u-boot-vsol_hg325ax30_bl33` package (select it under Boot Loaders), which is
-linked at the address BL31 starts it from. `fip1` keeps the vendor FIP: when a
+linked at the address BL31 starts it from and goes into the FIP gzipped
+(552 KiB -> 235 KiB); BL2, or BL31 behind the vendor BL2, unpacks it with
+TF-A's `image_decompress` and `lib/zlib`. `fip1` keeps the vendor FIP: when a
 boot does not finish, BL2 starts the vendor BL2 from it.
 
 ```bash
 make package/boot/arm-trusted-firmware-taurus/compile
 TFA=build_dir/target-aarch64_generic_musl/trusted-firmware-a-vsol_hg325ax30/trusted-firmware-a-2.14
-env PATH="$PWD/staging_dir/toolchain-aarch64_generic_gcc-14.4.0_musl/bin:$PATH" \
+env PATH="$PWD/staging_dir/toolchain-aarch64_generic_gcc-15.3.0_musl/bin:$PATH" \
 	make -C $TFA CROSS_COMPILE=aarch64-openwrt-linux-musl- PLAT=rtl9607dq \
 	OPENSSL_DIR=/usr certtool fiptool   # again after every compile above
 FIPTOOL=$TFA/build/rtl9607dq/release/tools/fiptool/fiptool
 CERT=$TFA/build/rtl9607dq/release/tools/cert_create/cert_create
 IMG=staging_dir/target-aarch64_generic_musl/image
 
-FW="--tb-fw $IMG/vsol_hg325ax30-bl2.bin --soc-fw $IMG/vsol_hg325ax30-bl31.bin --nt-fw $IMG/vsol_hg325ax30_bl33-u-boot.bin"
+staging_dir/host/bin/libdeflate-gzip -12 -c $IMG/vsol_hg325ax30_bl33-u-boot.bin > bl33.bin.gz
+FW="--tb-fw $IMG/vsol_hg325ax30-bl2.bin --soc-fw $IMG/vsol_hg325ax30-bl31.bin --nt-fw bl33.bin.gz"
 CRT="--trusted-key-cert tk.crt --soc-fw-key-cert sk.crt --nt-fw-key-cert nk.crt \
      --tb-fw-cert tb.crt --soc-fw-cert soc.crt --nt-fw-cert nt.crt"
 $CERT -n --tfw-nvctr 0 --ntfw-nvctr 0 $FW $CRT    # -n: new keys each time
