@@ -32,6 +32,7 @@
 #include <linux/kernel.h>
 #include <linux/limits.h>	/* S32_MIN: the "no optical reading" sentinel */
 #include <linux/string.h>	/* strscpy for the n/a fields in /proc/gpon */
+#include <linux/uaccess.h>	/* /proc/bosa: the board bring-up register window */
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/proc_fs.h>
@@ -1590,6 +1591,88 @@ static int luna_gn_wr(void *ctx, u8 slave, u8 reg, u8 val)
 	return bosa_i2c_write_raw(slave, reg, val);
 }
 
+/*
+ * GN25L95 page 2, register 0x82 is PON_CONTROL. The stock loader programs it to
+ * 0x04 right after it has ranged the module ("rtkbosa: (7) Set PON_CONTROL",
+ * A2T2.182). The calibration replay writes page 2 verbatim from this unit's
+ * saved calibration, which leaves 0xff in that byte, so the value the vendor
+ * ends up with is reproduced here after the replay.
+ */
+static void luna_bosa_pon_control_locked(u8 val)
+{
+	int before, wr, after;
+
+	before = bosa_i2c_write_raw(0x51, 0x7f, 2);
+	if (before) {
+		pr_warn("luna-gpon: [OPT-002] PON_CONTROL page select failed: %d\n",
+			before);
+		return;
+	}
+	before = bosa_i2c_read8(0x51, 0x82);
+	wr = bosa_i2c_write_raw(0x51, 0x82, val);
+	after = wr ? wr : bosa_i2c_read8(0x51, 0x82);
+	pr_info("luna-gpon: PON_CONTROL p2 r82: was %d, wrote 0x%02x rc=%d, now %d\n",
+		before, val, wr, after);
+}
+
+/* Runtime BOSA register window for board bring-up: "r <page> <reg>" and
+ * "w <page> <reg> <val>", all hex, on the calibration slave. */
+static char bosa_dbg_msg[192] = "bosa: idle\n";
+
+static int bosa_dbg_show(struct seq_file *s, void *v)
+{
+	seq_puts(s, bosa_dbg_msg);
+	return 0;
+}
+
+static ssize_t bosa_dbg_write(struct file *f, const char __user *ubuf,
+			      size_t len, loff_t *off)
+{
+	char buf[64];
+	unsigned int page = 0, reg = 0, val = 0;
+	int rc = -EINVAL, got = -1;
+
+	if (!len || len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+
+	if (sscanf(buf, "w %x %x %x", &page, &reg, &val) == 3) {
+		mutex_lock(&bosa_lock);
+		rc = bosa_i2c_write_raw(0x51, 0x7f, page);
+		if (!rc)
+			rc = bosa_i2c_write_raw(0x51, reg, val);
+		mutex_unlock(&bosa_lock);
+	} else if (sscanf(buf, "r %x %x", &page, &reg) == 2) {
+		mutex_lock(&bosa_lock);
+		rc = bosa_i2c_write_raw(0x51, 0x7f, page);
+		if (!rc)
+			rc = bosa_i2c_read8(0x51, reg);
+		got = rc;
+		mutex_unlock(&bosa_lock);
+	} else {
+		return -EINVAL;
+	}
+	snprintf(bosa_dbg_msg, sizeof(bosa_dbg_msg),
+		 "bosa: page %x reg %02x -> rc %d value %d (0x%02x)\n",
+		 page, reg, rc, got, got & 0xff);
+	return len;
+}
+
+static int bosa_dbg_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, bosa_dbg_show, NULL);
+}
+
+static const struct proc_ops bosa_dbg_pops = {
+	.proc_open	= bosa_dbg_open,
+	.proc_read	= seq_read,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+	.proc_write	= bosa_dbg_write,
+};
+
 
 /* Caller holds bosa_lock across the entire paged probe and calibration. */
 static int luna_gn_calibrate_locked(void)
@@ -1652,6 +1735,7 @@ static int luna_gn_calibrate_locked(void)
 	if (!ret) {
 		bosa_cal_ready = true;
 		pr_info("luna-gpon: GN25L95 calibrated (%d operations)\n", n);
+		luna_bosa_pon_control_locked(0x04);
 	}
 free:
 	if (ret)
@@ -7474,6 +7558,7 @@ static int rtl9602c_gpon_init(void)
 	proc_create_single("gpon", 0444, NULL, gpon_proc_show);
 	proc_create_single("gpon_log", 0444, NULL, luna_log_show);
 	proc_create_single("gpon_timing", 0444, NULL, luna_timing_show);
+	proc_create("bosa", 0644, NULL, &bosa_dbg_pops);
 	luna_mon_register();
 	proc_create_single("pidump", 0444, NULL, pidump_proc_show);
 	proc_create_single("swdump", 0444, NULL, swdump_proc_show);
@@ -7661,6 +7746,7 @@ static void rtl9602c_gpon_exit(void)
 	remove_proc_entry("gpon", NULL);
 	remove_proc_entry("gpon_log", NULL);
 	remove_proc_entry("gpon_timing", NULL);
+	remove_proc_entry("bosa", NULL);
 	luna_mon_unregister();
 	remove_proc_entry("pidump", NULL);
 	remove_proc_entry("swdump", NULL);
