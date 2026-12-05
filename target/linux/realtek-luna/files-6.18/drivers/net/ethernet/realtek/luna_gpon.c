@@ -2359,8 +2359,11 @@ void gpon_pbo_init(void)
 	}
 
 	/* 3. GPON mode (not EPON) + upstream RXC stop + US FIFO thresholds. */
-	pi_field(PI_PONIP_CTL_US, 2, 2, 0);		/* CFG_EPON_MODE = 0      */
-	pi_field(PI_PONIP_CTL_DS, 2, 2, 0);
+	/* EPON mode when the SerDes runs the 1.25G EPON operating point: the
+	 * PON-IP/PONNIC then frame without GEM headers. Stock does the same
+	 * through rtl9602c_raw_pbo_memUsage_init(PBO_MODE_EPON). */
+	pi_field(PI_PONIP_CTL_US, 2, 2, luna_pon_mode ? 1 : 0);
+	pi_field(PI_PONIP_CTL_DS, 2, 2, luna_pon_mode ? 1 : 0);
 	pi_field(PI_PONIP_CTL_US, 1, 1, 1);		/* CFG_STOP_RXC_EN = 1    */
 	pi_field(PI_PON_US_FIFO_CTL, 5, 4, 1);		/* USFIFO_SPACE = 1       */
 	pi_field(PI_PON_US_FIFO_CTL, 3, 0, 3);		/* USFIFO_START = 3       */
@@ -7438,6 +7441,25 @@ int luna_gpon_apply_pon_mode(int epon)
 	luna_c2_minimal_analog = false;
 	ret = luna_ponmac_mode_set(LUNA_CHIP_9602C, LUNA_REV_A,
 				   LUNA_SUBTYPE_NONE, &rtl9602c_r960_ops);
+
+	if (!ret && epon) {
+		unsigned int sid;
+
+		/* Re-arm the PON-IP datapath in EPON framing. The boot init ran it
+		 * in GPON mode, and the mode reset above cleared the PONNIC. */
+		gpon_pbo_init();
+		/* EPON downstream: the per-LLID SIDs 0x10..0x1b carry MPCP and
+		 * OAM frames. Map them to the CPU queue so the PONNIC drains them
+		 * the same way GPON drains the OMCC. */
+		for (sid = 0x10; sid <= 0x1b; sid++) {
+			unsigned int q2 = (sid % 4u) * 7u;
+			unsigned int vb = sid % 32u;
+
+			pi_field(PI_PON_SID2QID + (sid / 4u) * PI_SID2QID_STRIDE,
+				 q2 + 6u, q2, GPON_OMCC_PHYS_QID & 0x7f);
+			pi_field(PI_PON_SIDVALID + (sid / 32u) * 4u, vb, vb, 1);
+		}
+	}
 	pr_info("luna-gpon: runtime mode switch -> %s ret=%d SDS_CFG=0x%08x EXT29=0x%08x\n",
 		epon ? "epon" : "gpon", ret,
 		sw_rd(SDS(0x1d0)), sw_rd(SDS(0x22a74)));
