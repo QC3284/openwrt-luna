@@ -2251,9 +2251,15 @@ static const struct attribute_group luna_xpon_group = {
 	.is_visible = luna_xpon_attr_visible,
 };
 
+extern int luna_gpon_apply_pon_mode(int epon);
+
 static int luna_xpon_set_mode(struct xpon_device *xpon, enum xpon_mode mode)
 {
-	return mode == XPON_MODE_GPON ? 0 : -EOPNOTSUPP;
+	if (mode == XPON_MODE_GPON)
+		return luna_gpon_apply_pon_mode(0);
+	if (mode == XPON_MODE_EPON)
+		return luna_gpon_apply_pon_mode(1);
+	return -EOPNOTSUPP;
 }
 
 static const struct xpon_device_ops luna_xpon_device_ops = {
@@ -2271,7 +2277,7 @@ int luna_xpon_attach(struct device *dev, struct net_device *wan, void *cookie,
 		     struct led_classdev *pon_led, struct led_classdev *los_led)
 {
 	struct xpon_device_desc desc = {
-		.modes = XPON_MODE_CAP(XPON_MODE_GPON),
+		.modes = XPON_MODE_CAP(XPON_MODE_GPON) | XPON_MODE_CAP(XPON_MODE_EPON),
 		.mode = XPON_MODE_GPON,
 		.ops = &luna_xpon_device_ops,
 		.netdev = wan,
