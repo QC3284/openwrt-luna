@@ -7421,6 +7421,48 @@ static void luna_omci_seq_show(struct seq_file *s)
 		   READ_ONCE(luna_data.armed.gem), READ_ONCE(luna_data_qid), READ_ONCE(luna_data.error));
 }
 
+/* EPON MAC bring-up, mirroring the vendor's dal_rtl9602c_epon_init() constant
+ * register set: DBA IFG, EPON switch reset release, laser on/off timing and
+ * the ASIC timing shifts. Applied after the PON-IP datapath is re-armed in
+ * EPON framing. */
+static void luna_epon_mac_init(void)
+{
+	pi_field(0x02168, 0, 0, 1);	/* PON_DBA_IFG.DBA_IFG */
+	sw_field(0x22030, 9, 9, 0);	/* WSDS_DIG_00.CFG_SFT_RSTB_EPON */
+	sw_field(0x36028, 11, 6, 34);	/* LASER_ON_OFF_TIME.LASER_ON_TIME */
+	sw_field(0x36028, 5, 0, 32);	/* LASER_ON_OFF_TIME.LASER_OFF_TIME */
+	sw_field(0x36008, 19, 15, 10);	/* EPON_ASIC_TIMING_ADJUST2.LSR_ON_SHIFT */
+	sw_field(0x36008, 24, 20, 14);	/* EPON_ASIC_TIMING_ADJUST2.LSR_OFF_SHIFT */
+	sw_field(0x36008, 14, 0, 4);	/* EPON_ASIC_TIMING_ADJUST2.ADJ_BC */
+	sw_field(0x36004, 23, 16, 3);	/* EPON_ASIC_TIMING_ADJUST1.RPT_TMG */
+	sw_field(0x36000, 15, 15, 1);	/* EPON_FEC_CONFIG.BYPASS_FEC */
+	sw_field(0x2d898, 2, 0, 0);	/* EPON_GATE_CTRL.GATE_LENGTH */
+	sw_field(0x36038, 5, 5, 1);	/* EP_MISC.SRT_GN */
+	sw_field(0x36038, 2, 2, 1);	/* EP_MISC.ALWAYS_SVY */
+	sw_field(0x22030, 9, 9, 1);	/* WSDS_DIG_00.CFG_SFT_RSTB_EPON */
+	sw_field(0x36010, 8, 1, 4);	/* EPON_RGSTR2.REG_PENDDING_GRANT */
+	sw_field(0x36014, 13, 13, 1);	/* EPON_DEBUG1.DIS_RANDOM_DELAY_EN */
+	sw_field(0x360f8, 7, 0, 1);	/* EPON_REG_ACK.ACK_FLAG */
+	sw_field(0x36014, 12, 12, 0);	/* EPON_DEBUG1.MODE0_INVALID_HDL */
+	sw_field(0x36014, 11, 11, 0);	/* EPON_DEBUG1.MODE1_INVALID_HDL */
+	sw_field(0x3609c, 2, 2, 0);	/* EPON_MPCP_CTR.OTHER_HANDLE */
+	sw_field(0x3609c, 0, 0, 0);	/* EPON_MPCP_CTR.INVALID_LEN_HANDLE */
+	sw_field(0x360a4, 1, 0, 1);	/* EPON_DECRYP_CFG.EPON_DECRYP */
+	pi_field(0x020d8, 4, 4, 1);	/* PONIP_CTL_US.CFG_EPON_DYINGGASP_EN */
+	sw_field(0x36034, 21, 16, 3);	/* EPON_TIME_CTRL.QUARD_THRESHOLD */
+	sw_field(0x36120, 31, 0, 500);	/* EPON_SCH_TIMING.CFG_EPON_SCH_LATENCY */
+	sw_field(0x36120, 31, 0, 0);	/* EPON_SCH_TIMING.CFG_EPON_SCH_LATENCY */
+	sw_field(0x360f0, 1, 1, 0);	/* EPON_MISC_CFG.GMII_RXER_EN */
+	sw_field(0x3613c, 1, 1, 1);	/* CLR_INVLD_LID_GN.INVLD_LID_GN */
+	sw_field(0x3613c, 1, 1, 0);	/* CLR_INVLD_LID_GN.INVLD_LID_GN */
+	sw_field(0x36188, 16, 16, 0);	/* EPON_ASIC_OPTI1.EPON_DS_TRAP */
+	sw_field(0x22090, 15, 15, 1);	/* WSDS_DIG_18.CFG_OPTIC_LOS_SEL_EPON */
+	sw_field(0x36014, 13, 13, 0);	/* EPON_DEBUG1.DIS_RANDOM_DELAY_EN */
+	sw_field(0x22038, 11, 11, 0);	/* WSDS_DIG_02.REG_BEN_SYNC_SEL */
+	sw_field(0x36014, 16, 16, 1);	/* EPON_DEBUG1.MODE0_7FFF_HANDLE */
+	sw_field(0x36188, 5, 5, 1);	/* EPON_ASIC_OPTI1.STOP_SYNC */
+}
+
 int luna_gpon_apply_pon_mode(int epon);
 
 /* Runtime line-rate switch, driven by /sys/class/xpon/pon0/mode_current.
@@ -7448,6 +7490,7 @@ int luna_gpon_apply_pon_mode(int epon)
 		/* Re-arm the PON-IP datapath in EPON framing. The boot init ran it
 		 * in GPON mode, and the mode reset above cleared the PONNIC. */
 		gpon_pbo_init();
+		luna_epon_mac_init();
 		/* EPON downstream: the per-LLID SIDs 0x10..0x1b carry MPCP and
 		 * OAM frames. Map them to the CPU queue so the PONNIC drains them
 		 * the same way GPON drains the OMCC. */
