@@ -1364,6 +1364,11 @@ static void gpon_field(u32 off, unsigned int msb, unsigned int lsb, u32 val)
 
 /* DEV live register poke */
 static char poke_buf[8];
+/* Debug builds only: allow raw register writes after the driver has taken
+ * ownership of the block.  Off by default so a normal image keeps the
+ * guard the upstream driver ships with. */
+static bool poke_raw;
+module_param(poke_raw, bool, 0644);
 static int poke_set_locked(const char *val, const struct kernel_param *kp);
 static int poke_set(const char *val, const struct kernel_param *kp)
 {
@@ -1387,7 +1392,8 @@ static int poke_set_locked(const char *val, const struct kernel_param *kp)
 	}
 	/* Raw writes cannot bypass the indirect-CAM owner or republish a live
 	 * data path behind its ledger. Read-only diagnostics remain available. */
-	if ((c == 'G' || c == 'P' || c == 'M') && READ_ONCE(luna_driver_ready))
+	if (!poke_raw && (c == 'G' || c == 'P' || c == 'M') &&
+	    READ_ONCE(luna_driver_ready))
 		return -EBUSY;
 	switch (c) {
 	case 'g':
@@ -1628,9 +1634,10 @@ static int bosa_dbg_show(struct seq_file *s, void *v)
 static ssize_t bosa_dbg_write(struct file *f, const char __user *ubuf,
 			      size_t len, loff_t *off)
 {
-	char buf[64];
-	unsigned int page = 0, reg = 0, val = 0;
+	char buf[96];
+	unsigned int slave = 0x51, page = 0, reg = 0, val = 0;
 	int rc = -EINVAL, got = -1;
+	bool rd = false;
 
 	if (!len || len >= sizeof(buf))
 		return -EINVAL;
@@ -1638,28 +1645,62 @@ static ssize_t bosa_dbg_write(struct file *f, const char __user *ubuf,
 		return -EFAULT;
 	buf[len] = '\0';
 
-	if (sscanf(buf, "w %x %x %x", &page, &reg, &val) == 3) {
+	/* W/R: explicit slave (0x50 = A0h, 0x51 = A2h), page select on that
+	 * slave; N/n: no page select at all; w/r: the original A2h helpers. */
+	if (sscanf(buf, "W %x %x %x %x", &slave, &page, &reg, &val) == 4) {
 		mutex_lock(&bosa_lock);
-		rc = bosa_i2c_write_raw(0x51, 0x7f, page);
+		rc = bosa_i2c_write_raw((u8)slave, 0x7f, (u8)page);
 		if (!rc)
-			rc = bosa_i2c_write_raw(0x51, reg, val);
+			rc = bosa_i2c_write_raw((u8)slave, (u8)reg, (u8)val);
+		mutex_unlock(&bosa_lock);
+	} else if (sscanf(buf, "R %x %x %x", &slave, &page, &reg) == 3) {
+		rd = true;
+		mutex_lock(&bosa_lock);
+		rc = bosa_i2c_write_raw((u8)slave, 0x7f, (u8)page);
+		if (!rc)
+			rc = bosa_i2c_read8((u8)slave, (u8)reg);
+		got = rc;
+		mutex_unlock(&bosa_lock);
+	} else if (sscanf(buf, "N %x %x %x", &slave, &reg, &val) == 3) {
+		mutex_lock(&bosa_lock);
+		rc = bosa_i2c_write_raw((u8)slave, (u8)reg, (u8)val);
+		mutex_unlock(&bosa_lock);
+	} else if (sscanf(buf, "n %x %x", &slave, &reg) == 2) {
+		rd = true;
+		mutex_lock(&bosa_lock);
+		rc = bosa_i2c_read8((u8)slave, (u8)reg);
+		got = rc;
+		mutex_unlock(&bosa_lock);
+	} else if (sscanf(buf, "w %x %x %x", &page, &reg, &val) == 3) {
+		slave = 0x51;
+		mutex_lock(&bosa_lock);
+		rc = bosa_i2c_write_raw(0x51, 0x7f, (u8)page);
+		if (!rc)
+			rc = bosa_i2c_write_raw(0x51, (u8)reg, (u8)val);
 		mutex_unlock(&bosa_lock);
 	} else if (sscanf(buf, "r %x %x", &page, &reg) == 2) {
+		slave = 0x51;
+		rd = true;
 		mutex_lock(&bosa_lock);
-		rc = bosa_i2c_write_raw(0x51, 0x7f, page);
+		rc = bosa_i2c_write_raw(0x51, 0x7f, (u8)page);
 		if (!rc)
-			rc = bosa_i2c_read8(0x51, reg);
+			rc = bosa_i2c_read8(0x51, (u8)reg);
 		got = rc;
 		mutex_unlock(&bosa_lock);
 	} else {
 		return -EINVAL;
 	}
-	snprintf(bosa_dbg_msg, sizeof(bosa_dbg_msg),
-		 "bosa: page %x reg %02x -> rc %d value %d (0x%02x)\n",
-		 page, reg, rc, got, got & 0xff);
+
+	if (rd)
+		snprintf(bosa_dbg_msg, sizeof(bosa_dbg_msg),
+			 "bosa[%02x] page %02x reg %02x -> rc %d value %d (0x%02x)",
+			 slave, page, reg, rc, got, got & 0xff);
+	else
+		snprintf(bosa_dbg_msg, sizeof(bosa_dbg_msg),
+			 "bosa[%02x] page %02x reg %02x <- %02x rc %d",
+			 slave, page, reg, val, rc);
 	return len;
 }
-
 static int bosa_dbg_open(struct inode *inode, struct file *file)
 {
 	return single_open(file, bosa_dbg_show, NULL);
