@@ -55,6 +55,7 @@ static int r960_run(const struct luna_ops *o,
 
 /* swcore-relative register absolutes used by the ordered bring-up steps */
 #define C2_SDS_CFG		0x1B0001D0u	/* [4:0] CFG_SDS_MODE          */
+#define C2_SOFTWARE_RST		0x1B000104u	/* [0] SW_RST                  */
 #define   C2_SDS_MODE_OFF	0x1Fu		/* illegal/off mode (park)     */
 #define   C2_SDS_MODE_GPON	0x08u		/* GPON line-rate mode         */
 #define   C2_SDS_MODE_EPON	0x0Cu		/* EPON 1.25G line-rate mode   */
@@ -518,12 +519,27 @@ static int rtl9602c_ponmac_mode_set(const struct luna_ops *o,
 		o->wr(C2_SDS_EXT_REG13, 0x4e6a);
 		o->wr(C2_SDS_EXT_REG15, 0x1162);
 		o->wr(C2_SDS_EXT_REG16, 0xbd2a);
-		o->wr(C2_SDS_REG7, 0x59);
+		luna_rfwr(o, C2_SDS_REG7, 14, 14, 1);	/* SP_CFG_NEG_CLKWR_A2D = 1     */
 		o->wr(C2_WSDS_DIG_01, 0xc);		/* force-SDS = EPON               */
-		luna_rfwr(o, C2_SDS_CFG, 4, 0, C2_SDS_MODE_EPON);
+		/* 1.25G CDR operating point (KP1=8, KP2=0.5, KI=1/16) on both the
+		 * shared 1P25G page and the EPON page, then unfiltered RX CDR. */
+		o->wr(C2_SDS_ANA_1P25G_REG(46), 0x80c5);
+		o->wr(C2_SDS_ANA_EPON_REG(46), 0x80c5);
+		luna_rfwr(o, C2_SDS_ANA_COM_REG(12), 14, 14, 1);	/* RX_SEL_CDR_AFEN */
+		luna_rfwr(o, C2_SDS_ANA_COM_REG(11), 7, 0, 0);		/* RX_FILT_CONFIG  */
+		luna_rfwr(o, C2_SDS_ANA_COM_REG(19), 14, 14, 1);	/* CDR_RESET_MANUAL */
+		luna_rfwr(o, C2_SDS_ANA_COM_REG(19), 10, 10, 1);	/* CDR_EN_LPF_MANUAL */
+		o->wr(C2_SDS_ANA_MISC_REG00, 0x10);	/* RX_EN toggle low              */
+		o->wr(C2_SDS_ANA_MISC_REG00, 0x30);	/* RX_EN toggle high             */
 		mdelay(10);
-		pr_info("luna-gpon: PON mode = EPON (SDS_CFG=0x%x EXT29=0x%x)\n",
-			o->rd(C2_SDS_CFG), o->rd(C2_SDS_EXT_REG29));
+		luna_rfwr(o, C2_SDS_CFG, 4, 0, C2_SDS_MODE_EPON);
+		mdelay(50);
+		/* A line-rate change needs a switch soft reset before the MAC is usable. */
+		luna_rfwr(o, C2_SOFTWARE_RST, 0, 0, 1);
+		mdelay(10);
+		pr_info("luna-gpon: PON mode = EPON (SDS_CFG=0x%x EXT29=0x%x 1p25g46=0x%x epon46=0x%x)\n",
+			o->rd(C2_SDS_CFG), o->rd(C2_SDS_EXT_REG29),
+			o->rd(C2_SDS_ANA_1P25G_REG(46)), o->rd(C2_SDS_ANA_EPON_REG(46)));
 	}
 
 	/* The TX reset-B re-sync + the post-mode serdesCdr_reset pulse are the two

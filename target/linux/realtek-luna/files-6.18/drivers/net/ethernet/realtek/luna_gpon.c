@@ -6632,12 +6632,12 @@ drain_downstream:
 		u32 sts = gpon_rd(GPON_GTC_DS_INTR_STS);
 
 		gpon_gtc_ds_sts_last = sts;
-		if (cdr_pending) {
+		if (cdr_pending && !luna_pon_mode) {
 			sw_field(SDS_REG0, 1, 1, 1);		/* SP_SDS_EN_RX -> 1 */
 			cdr_pending = 0;
 			if (gpon_rd(GPON_GTC_DS_INTR_STS) != GTC_DS_CDR_STUCK)
 				gpon_cdr_stuck_fixed++;
-		} else if (sts == GTC_DS_CDR_STUCK) {
+		} else if (!luna_pon_mode && sts == GTC_DS_CDR_STUCK) {
 			if (gpon_cdr_stuck_tries < GPON_CDR_STUCK_MAX ||
 			    (gpon_fsm_ticks % GPON_CDR_STUCK_SLOW_TICKS) == 0) {
 				sw_field(SDS_REG0, 1, 1, 0);	/* SP_SDS_EN_RX -> 0 */
