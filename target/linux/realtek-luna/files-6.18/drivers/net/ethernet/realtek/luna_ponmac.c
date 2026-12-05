@@ -57,6 +57,13 @@ static int r960_run(const struct luna_ops *o,
 #define C2_SDS_CFG		0x1B0001D0u	/* [4:0] CFG_SDS_MODE          */
 #define   C2_SDS_MODE_OFF	0x1Fu		/* illegal/off mode (park)     */
 #define   C2_SDS_MODE_GPON	0x08u		/* GPON line-rate mode         */
+#define   C2_SDS_MODE_EPON	0x0Cu		/* EPON 1.25G line-rate mode   */
+#define C2_SDS_REG2		0x1B022808u	/* [9:8] SP_SDS_FRC_AN         */
+#define C2_SDS_EXT_REG7		0x1B022A1Cu	/* EPON PCS patch register     */
+#define C2_SDS_EXT_REG13	0x1B022A34u
+#define C2_SDS_EXT_REG15	0x1B022A3Cu
+#define C2_SDS_EXT_REG16	0x1B022A40u	/* [15:0] link/signok status    */
+#define C2_SDS_EXT_REG29	0x1B022A74u	/* SEP_SIGNOK_REAL / LINKOK    */
 #define C2_SW_SOFTWARE_RST	0x1B000104u	/* [7] SDS_CFG_RST [0] SDS_RST */
 #define C2_WSDS_DIG_00		0x1B022030u	/* [0] STOP_CLK; run = 0xf30   */
 #define   C2_WSDS_DIG00_RUN	0xF30u		/* operational run state       */
@@ -347,6 +354,12 @@ static const struct r960_op c2_sds_tx[] = {
 /* Steps 7a + 7b */
 int luna_c2_postmode_perturb = 1;
 
+/* Line rate the PON SerDes is brought up in: 0 = GPON (2.488 Gbit/s, 0x08),
+ * 1 = EPON (1.25 Gbit/s, 0x0c). The EPON path only re-programs the SerDes mode
+ * and the PCS side of the lane; the PON MAC still runs its GPON bring-up, so
+ * this is a PHY experiment knob, not an EPON implementation. */
+int luna_pon_mode;
+
 /* Milliseconds to wait after forcing the 125M ref and BEFORE releasing the
  * interface reset-B, so the TX CMU PLL locks before the phase is latched. */
 int luna_c2_cmu_settle_ms;
@@ -494,6 +507,24 @@ static int rtl9602c_ponmac_mode_set(const struct luna_ops *o,
 	ret = r960_run(o, c2_sds_mode, ARRAY_SIZE(c2_sds_mode));
 	if (ret)
 		return ret;
+
+	/* EPON experiment: switch the lane to the 1.25 Gbit/s operating point and
+	 * apply the PCS-side values stock programs in ponMacModeEponMode_set(). The
+	 * analog golden table above already wrote the EPON page (REG34..REG55 at
+	 * 0x1b022780) when luna_c2_minimal_analog is off, which is the default. */
+	if (luna_pon_mode) {
+		luna_rfwr(o, C2_SDS_REG2, 9, 8, 1);	/* SP_SDS_FRC_AN = 1 (no N-WAY)  */
+		o->wr(C2_SDS_EXT_REG7, 0x3);		/* EPON PCS patch                */
+		o->wr(C2_SDS_EXT_REG13, 0x4e6a);
+		o->wr(C2_SDS_EXT_REG15, 0x1162);
+		o->wr(C2_SDS_EXT_REG16, 0xbd2a);
+		o->wr(C2_SDS_REG7, 0x59);
+		o->wr(C2_WSDS_DIG_01, 0xc);		/* force-SDS = EPON               */
+		luna_rfwr(o, C2_SDS_CFG, 4, 0, C2_SDS_MODE_EPON);
+		mdelay(10);
+		pr_info("luna-gpon: PON mode = EPON (SDS_CFG=0x%x EXT29=0x%x)\n",
+			o->rd(C2_SDS_CFG), o->rd(C2_SDS_EXT_REG29));
+	}
 
 	/* The TX reset-B re-sync + the post-mode serdesCdr_reset pulse are the two
 	 * perturbations stock rev-A omits; do them only when explicitly enabled. */

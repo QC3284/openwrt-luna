@@ -1369,6 +1369,9 @@ static char poke_buf[8];
  * guard the upstream driver ships with. */
 static bool poke_raw;
 module_param(poke_raw, bool, 0644);
+
+extern int luna_pon_mode;
+module_param_named(pon_mode, luna_pon_mode, int, 0644);
 static int poke_set_locked(const char *val, const struct kernel_param *kp);
 static int poke_set(const char *val, const struct kernel_param *kp)
 {
@@ -3469,6 +3472,9 @@ static int v2802rh_gpon_show_locked(struct seq_file *s)
 		seq_printf(s, "sds: fib_status=n/a (%s declares no SDS_FIB_STATUS in this driver)\n",
 			   swc->chip);
 	}
+	seq_printf(s, "sds: pon_mode=%s sds_cfg=0x%08x ext29=0x%08x\n",
+		   luna_pon_mode ? "epon" : "gpon",
+		   sw_rd(SDS(0x1d0)), sw_rd(SDS(0x22a74)));
 	seq_printf(s, "fsm: state=O%u onu_id=%u sn_tx=%u ds_rx=%u sds_sync=%u ticks=%u sn=%*phN\n",
 		   gpon_fsm_state, luna_ploam.onu_id, luna_ploam.sn_tx, gpon_ds_rx,
 		   gpon_sds_synced, gpon_fsm_ticks, 8, gpon_sn_bytes);
