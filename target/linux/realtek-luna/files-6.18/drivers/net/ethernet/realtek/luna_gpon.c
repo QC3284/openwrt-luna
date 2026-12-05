@@ -7418,6 +7418,31 @@ static void luna_omci_seq_show(struct seq_file *s)
 		   READ_ONCE(luna_data.armed.gem), READ_ONCE(luna_data_qid), READ_ONCE(luna_data.error));
 }
 
+/* Runtime line-rate switch, driven by /sys/class/xpon/pon0/mode_current.
+ * Re-runs the same SerDes/ponmac bring-up the probe path uses, with the same
+ * stock-matching flag set, so an EPON experiment does not need a reboot. */
+int luna_gpon_apply_pon_mode(int epon)
+{
+	int ret;
+
+	luna_pon_mode = epon ? 1 : 0;
+	luna_c2_postmode_perturb = false;
+	luna_c2_sds_cfgrst = false;
+	luna_c2_stock_analog = true;
+	luna_c2_analog_postreset = true;
+	luna_c2_cmu_settle_ms = 0;
+	luna_c2_clkgate_rstb = false;
+	luna_c2_skip_rstb_dance = false;
+	luna_c2_minimal_analog = false;
+	ret = luna_ponmac_mode_set(LUNA_CHIP_9602C, LUNA_REV_A,
+				   LUNA_SUBTYPE_NONE, &rtl9602c_r960_ops);
+	pr_info("luna-gpon: runtime mode switch -> %s ret=%d SDS_CFG=0x%08x EXT29=0x%08x\n",
+		epon ? "epon" : "gpon", ret,
+		sw_rd(SDS(0x1d0)), sw_rd(SDS(0x22a74)));
+	return ret;
+}
+EXPORT_SYMBOL_GPL(luna_gpon_apply_pon_mode);
+
 static int rtl9602c_gpon_init(void)
 {
 	u32 ver, rst, test;
