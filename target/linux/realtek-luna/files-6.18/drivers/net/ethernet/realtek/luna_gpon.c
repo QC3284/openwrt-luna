@@ -809,6 +809,25 @@ enum {
 #define SDS_ANA_MISC_REG02     SDS(0x22508)
 #undef  WSDS_DIG_00
 #define WSDS_DIG_00            SDS(0x22030)
+
+#define EPON_RGSTR1		0x3600cu
+#define EPON_RGSTR2		0x36010u
+#define EPON_INTR		0x36020u
+#define EPON_REG_ACK		0x360f8u
+#define EPON_LLID_TABLE		0x3603cu
+#define EPON_LLID_STRIDE	0x14u
+#define EPON_TX_REQ		0x329b4u
+#define EPON_RX_GATE		0x3294cu
+#define EPON_TX_CTRL		0x360a0u
+#define EPON_MPCP_CTR		0x3609cu
+#define EPON_RX_DISC		0x32900u
+#define EPON_ASIC_OPTI1		0x36188u
+#define EPON_INTR_REG_PENDING	BIT(2)
+#define EPON_INTR_REG_RESULT	BIT(8)
+#define EPON_RDM_SEED		0x36180u
+#define EPON_REG_BAK0		0x3614cu
+#define EPON_DEBUG1		0x36014u
+
 #undef  WSDS_DIG_01
 #define WSDS_DIG_01            SDS(0x22034)
 #undef  WSDS_DIG_02
@@ -3480,6 +3499,18 @@ static int v2802rh_gpon_show_locked(struct seq_file *s)
 	seq_printf(s, "sds: pon_mode=%s sds_cfg=0x%08x ext29=0x%08x\n",
 		   luna_pon_mode ? "epon" : "gpon",
 		   sw_rd(SDS(0x1d0)), sw_rd(SDS(0x22a74)));
+	if (luna_pon_mode)
+		seq_printf(s, "epon: rg1=0x%08x rg2=0x%08x intr=0x%08x ack=0x%08x txreq=%u gate=%u disc=%u\n",
+			   sw_rd(EPON_RGSTR1), sw_rd(EPON_RGSTR2), sw_rd(EPON_INTR),
+			   sw_rd(EPON_REG_ACK), sw_rd(EPON_TX_REQ),
+			   sw_rd(EPON_RX_GATE), sw_rd(EPON_RX_DISC));
+	if (luna_pon_mode)
+		seq_printf(s, "epon_table: e0=%08x/%08x/%08x e1=%08x/%08x/%08x\n",
+			   sw_rd(EPON_LLID_TABLE), sw_rd(EPON_LLID_TABLE + 4),
+			   sw_rd(EPON_LLID_TABLE + 8),
+			   sw_rd(EPON_LLID_TABLE + EPON_LLID_STRIDE),
+			   sw_rd(EPON_LLID_TABLE + EPON_LLID_STRIDE + 4),
+			   sw_rd(EPON_LLID_TABLE + EPON_LLID_STRIDE + 8));
 	seq_printf(s, "fsm: state=O%u onu_id=%u sn_tx=%u ds_rx=%u sds_sync=%u ticks=%u sn=%*phN\n",
 		   gpon_fsm_state, luna_ploam.onu_id, luna_ploam.sn_tx, gpon_ds_rx,
 		   gpon_sds_synced, gpon_fsm_ticks, 8, gpon_sn_bytes);
@@ -7465,6 +7496,27 @@ static void luna_epon_mac_init(void)
 	sw_field(0x36188, 5, 5, 1);	/* EPON_ASIC_OPTI1.STOP_SYNC */
 }
 
+/* Bring the EPON transmitter path up: the MAC has no TX enable of its own,
+ * it emits a burst-enable waveform that has to reach the module's laser
+ * driver, and the MPCP frames have to be trapped to the CPU afterwards. */
+static void luna_epon_link_enable(void)
+{
+	sw_field(WSDS_DIG_18, 12, 12, 1);	/* BEN_OE: BEN drives the pin */
+	sw_field(WSDS_DIG_18, 2, 2, 0);	/* CFG_FRC_BEN_INV: high active */
+	sw_field(WSDS_DIG_02, 10, 10, 0);	/* REG_EN_PDOWN_BEN: no power-down */
+	sw_field(SDS(0x220e4), 0, 0, 0);	/* BEN_FORCE_MODE: BEN from MAC */
+	sw_field(SDS(0x22584), 14, 14, 1);	/* REG_BEN_TTL_OUT: TTL driver */
+	sw_field(EPON_TX_CTRL, 3, 3, 0);	/* FORCE_LASER_ON: off */
+	/* MPCP frames go up to the CPU: the driver answers OAM/LLID setup and
+	 * epon-oamd needs to see them, so trap gate, other and bad-length. */
+	sw_wr(EPON_MPCP_CTR, 0x7);
+	sw_field(EPON_ASIC_OPTI1, 16, 16, 1);	/* EPON_DS_TRAP */
+	pr_info("luna-epon: tx path up BEN_OE=%u pdown=%u force=%u ttl=%u DXREG18=0x%08x MPCP_CTR=0x%08x\n",
+		sw_rd(SDS(0x22090)) >> 12 & 1, sw_rd(SDS(0x22038)) >> 10 & 1,
+		sw_rd(SDS(0x220e4)) & 1, sw_rd(SDS(0x22584)) >> 14 & 1,
+		sw_rd(SDS(0x22090)), sw_rd(EPON_MPCP_CTR));
+}
+
 int luna_gpon_apply_pon_mode(int epon);
 
 /* ---- EPON MPCP registration (clean-room; behaviour observed on V2802RH) ----
@@ -7473,17 +7525,6 @@ int luna_gpon_apply_pon_mode(int epon);
  * active-low pending) plus REG_RESULT and REG_ACK. It never stores the granted
  * LLID in LLID_TABLE, so the software side has to program the entry once the
  * result bit shows success. */
-#define EPON_RGSTR1		0x3600cu
-#define EPON_RGSTR2		0x36010u
-#define EPON_INTR		0x36020u
-#define EPON_REG_ACK		0x360f8u
-#define EPON_LLID_TABLE		0x3603cu
-#define EPON_LLID_STRIDE	0x14u
-#define EPON_TX_REQ		0x329b4u
-#define EPON_ASIC_OPTI1		0x36188u
-#define EPON_INTR_REG_PENDING	BIT(2)
-#define EPON_INTR_REG_RESULT	BIT(8)
-
 enum {
 	EPON_REG_IDLE,
 	EPON_REG_ARMED,
@@ -7495,6 +7536,7 @@ enum {
 static int epon_reg_state = EPON_REG_IDLE;
 static int epon_reg_polls;
 static int epon_reg_idx = -1;
+static int epon_reg_reported;
 static u32 epon_reg_txreq, epon_reg_intr, epon_reg_ack, epon_reg_rg1;
 static u32 epon_reg_llid;
 static struct delayed_work epon_reg_work;
@@ -7555,24 +7597,54 @@ static void luna_epon_reg_write_mac(void)
 		sw_rd(EPON_LLID_TABLE + 4), sw_rd(EPON_LLID_TABLE + 8));
 }
 
+/* Full request-generator arm, following the order the vendor bring-up uses:
+ * stop the request, reset the EPON core, reseed the random delay, drain a
+ * stale grant and only then raise REGISTER_REQUEST. The reset clears the
+ * LLID table's MAC words, so the caller re-reads and rewrites them after. */
 static void luna_epon_reg_arm(void)
 {
 	sw_field(EPON_RGSTR2, 0, 0, 0);
-	mdelay(2);
-	sw_field(EPON_RGSTR2, 0, 0, 1);
-	pr_info("luna-epon: registration armed (RGSTR2=0x%08x TX_REQ=%u)\n",
-		sw_rd(EPON_RGSTR2), sw_rd(EPON_TX_REQ));
+	udelay(64);
+	sw_field(SDS(0x22800), 4, 4, 1);	/* SP_CFG_DIG_LPK: digital loopback */
+	sw_field(WSDS_DIG_00, 9, 9, 0);	/* CFG_SFT_RSTB_EPON */
+	mdelay(1);
+	sw_field(WSDS_DIG_00, 9, 9, 1);
+	udelay(10);
+	sw_field(SDS(0x22800), 4, 4, 0);
+	sw_field(EPON_RDM_SEED, 15, 0, 0x1234);
+	sw_field(EPON_DEBUG1, 13, 13, 0);	/* DIS_RANDOM_DELAY_EN */
+	udelay(2);
+	sw_field(EPON_DEBUG1, 13, 13, 1);
+	sw_field(EPON_REG_BAK0, 1, 1, 1);	/* drain a pending gate */
+	udelay(4);
+	sw_field(EPON_REG_BAK0, 1, 1, 0);
+	udelay(4);
+	sw_field(EPON_RGSTR2, 0, 0, 1);	/* REGISTER_REQUEST */
+	pr_info("luna-epon: armed (RG2=0x%08x RG1=0x%08x TX_REQ=%u MAC=%08x/%08x)\n",
+		sw_rd(EPON_RGSTR2), sw_rd(EPON_RGSTR1), sw_rd(EPON_TX_REQ),
+		sw_rd(EPON_LLID_TABLE + 4), sw_rd(EPON_LLID_TABLE + 8));
 }
 
 static void luna_epon_reg_start(void)
 {
 	cancel_delayed_work_sync(&epon_reg_work);
-	epon_reg_state = EPON_REG_ARMED;
 	epon_reg_polls = 0;
 	epon_reg_idx = -1;
 	epon_reg_txreq = epon_reg_intr = epon_reg_ack = epon_reg_rg1 = 0;
 	epon_reg_llid = 0;
+	epon_reg_reported = 0;
+
+	/* The MAC has to be in the table before the request goes out: the OLT
+	 * accepts a REGISTER_REQ whose source address it recognises. The arm
+	 * sequence resets the EPON core, which clears the table, so rewrite the
+	 * MAC words afterwards if the reset took them. */
+	epon_reg_state = EPON_REG_ARMED;
+	luna_epon_reg_write_mac();
 	luna_epon_reg_arm();
+	if (!sw_rd(EPON_LLID_TABLE + 4) && !sw_rd(EPON_LLID_TABLE + 8)) {
+		pr_info("luna-epon: MAC cleared by the arm reset, rewriting\n");
+		luna_epon_reg_write_mac();
+	}
 	schedule_delayed_work(&epon_reg_work, msecs_to_jiffies(250));
 }
 
@@ -7589,15 +7661,13 @@ static void luna_epon_reg_poll(struct work_struct *w)
 	epon_reg_polls++;
 	epon_reg_txreq = sw_rd(EPON_TX_REQ);
 
-	/* Programming the MAC while the request machine is still ramping parks
-	 * it (observed on hardware), so wait until the generator has answered
-	 * several discovery gates, or 20 s, whichever comes first. */
-	if (epon_reg_state == EPON_REG_ARMED &&
-	    (epon_reg_txreq >= 8u || epon_reg_polls >= 80)) {
-		might_sleep();
-		pr_info("luna-epon: request generator alive (TX_REQ=%u)\n",
-			epon_reg_txreq);
-		luna_epon_reg_write_mac();
+	/* The MAC is already in the table (written before the request). Only
+	 * report progress here; rewriting it parks the request machine. */
+	if (epon_reg_state == EPON_REG_ARMED && epon_reg_txreq &&
+	    !epon_reg_reported) {
+		epon_reg_reported = 1;
+		pr_info("luna-epon: request generator alive (TX_REQ=%u gate=%u disc=%u)\n",
+			epon_reg_txreq, sw_rd(EPON_RX_GATE), sw_rd(EPON_RX_DISC));
 	}
 
 	intr = sw_rd(EPON_INTR);
@@ -7677,6 +7747,7 @@ int luna_gpon_apply_pon_mode(int epon)
 		 * in GPON mode, and the mode reset above cleared the PONNIC. */
 		gpon_pbo_init();
 		luna_epon_mac_init();
+		luna_epon_link_enable();
 		/* EPON downstream: the per-LLID SIDs 0x10..0x1b carry MPCP and
 		 * OAM frames. Map them to the CPU queue so the PONNIC drains them
 		 * the same way GPON drains the OMCC. */
