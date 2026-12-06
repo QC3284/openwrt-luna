@@ -7587,9 +7587,10 @@ static void luna_epon_mac_words(u32 *w1, u32 *w2)
 			p++;
 		}
 	}
-	/* ONU_MAC5..ONU_MAC0 run octet5 first: word1 = MAC[5..2], word2 = MAC[1..0] */
-	*w1 = m[5] | (m[4] << 8) | (m[3] << 16) | (m[2] << 24);
-	*w2 = m[1] | (m[0] << 8);
+	/* ONU_MAC0 sits in the low byte of word1 (field ONU_MAC0[32,8]), so the
+	 * table stores the address in wire order: word1 = MAC[0..3], word2 = MAC[4..5]. */
+	*w1 = m[0] | (m[1] << 8) | (m[2] << 16) | (m[3] << 24);
+	*w2 = m[4] | (m[5] << 8);
 }
 
 static void luna_epon_reg_write_mac(void)
@@ -7638,27 +7639,32 @@ static void luna_epon_reg_arm(void)
 
 static void luna_epon_reg_start(void)
 {
+	unsigned int i;
+
 	cancel_delayed_work_sync(&epon_reg_work);
 	epon_reg_polls = 0;
 	epon_reg_idx = -1;
 	epon_reg_txreq = epon_reg_intr = epon_reg_ack = epon_reg_rg1 = 0;
 	epon_reg_llid = 0;
 	epon_reg_reported = 0;
-
-	/* The MAC has to be in the table before the request goes out: the OLT
-	 * accepts a REGISTER_REQ whose source address it recognises. The arm
-	 * sequence resets the EPON core, which clears the table, so rewrite the
-	 * MAC words afterwards if the reset took them. */
 	epon_reg_state = EPON_REG_ARMED;
-	if (epon_no_mac)
-		pr_info("luna-epon: epon_no_mac=1, table untouched\n");
-	else
-		luna_epon_reg_write_mac();
+
+	/* The request generator only runs while the LLID table carries no MAC, so
+	 * arm first, let it put a few REGISTER_REQs on the wire, and only then
+	 * program the source address: the OLT answers the request it already has
+	 * in flight, and until the address is in the table those requests would
+	 * go out from 00:00:00:00:00:00 and be dropped. */
 	pr_info("luna-epon: arming (skip_reset=%d no_mac=%d)\n",
 		epon_skip_reset, epon_no_mac);
 	luna_epon_reg_arm();
-	if (!sw_rd(EPON_LLID_TABLE + 4) && !sw_rd(EPON_LLID_TABLE + 8)) {
-		pr_info("luna-epon: MAC cleared by the arm reset, rewriting\n");
+	if (!epon_no_mac) {
+		for (i = 0; i < 2000; i++) {
+			if (sw_rd(EPON_TX_REQ) >= 4)
+				break;
+			udelay(1000);
+		}
+		pr_info("luna-epon: programming MAC after %u requests\n",
+			sw_rd(EPON_TX_REQ));
 		luna_epon_reg_write_mac();
 	}
 	schedule_delayed_work(&epon_reg_work, msecs_to_jiffies(250));
