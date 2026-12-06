@@ -29,6 +29,8 @@
 #include <linux/gfp.h>		/* __get_free_pages / GFP_KERNEL for the US PBO DRAM pool */
 #include <linux/mm.h>
 #include <linux/mm.h>		/* virt_to_phys */
+#include <linux/bitops.h>
+#include <linux/moduleparam.h>
 #include <linux/kernel.h>
 #include <linux/limits.h>	/* S32_MIN: the "no optical reading" sentinel */
 #include <linux/string.h>	/* strscpy for the n/a fields in /proc/gpon */
@@ -7465,6 +7467,185 @@ static void luna_epon_mac_init(void)
 
 int luna_gpon_apply_pon_mode(int epon);
 
+/* ---- EPON MPCP registration (clean-room; behaviour observed on V2802RH) ----
+ * The EPON MAC has a request generator that answers every discovery GATE with
+ * one REGISTER_REQ, and reports the outcome through EPON_INTR (REG completion,
+ * active-low pending) plus REG_RESULT and REG_ACK. It never stores the granted
+ * LLID in LLID_TABLE, so the software side has to program the entry once the
+ * result bit shows success. */
+#define EPON_RGSTR1		0x3600cu
+#define EPON_RGSTR2		0x36010u
+#define EPON_INTR		0x36020u
+#define EPON_REG_ACK		0x360f8u
+#define EPON_LLID_TABLE		0x3603cu
+#define EPON_LLID_STRIDE	0x14u
+#define EPON_TX_REQ		0x329b4u
+#define EPON_ASIC_OPTI1		0x36188u
+#define EPON_INTR_REG_PENDING	BIT(2)
+#define EPON_INTR_REG_RESULT	BIT(8)
+
+enum {
+	EPON_REG_IDLE,
+	EPON_REG_ARMED,
+	EPON_REG_MAC_SET,
+	EPON_REG_DONE,
+	EPON_REG_FAILED,
+};
+
+static int epon_reg_state = EPON_REG_IDLE;
+static int epon_reg_polls;
+static int epon_reg_idx = -1;
+static u32 epon_reg_txreq, epon_reg_intr, epon_reg_ack, epon_reg_rg1;
+static u32 epon_reg_llid;
+static struct delayed_work epon_reg_work;
+static char epon_mac_str[20] = "1C:EF:03:A1:CB:14";
+module_param_string(epon_mac, epon_mac_str, sizeof(epon_mac_str), 0644);
+MODULE_PARM_DESC(epon_mac, "ONU MAC used in the EPON LLID table");
+
+static void luna_epon_reg_poll(struct work_struct *w);
+
+static int luna_epon_hexval(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+static void luna_epon_mac_words(u32 *w1, u32 *w2)
+{
+	unsigned int m[6] = { 0, 0, 0, 0, 0, 0 };
+	const char *p = epon_mac_str;
+	int i;
+
+	for (i = 0; i < 6 && *p; i++) {
+		int hi, lo;
+
+		while (*p == ':' || *p == ' ')
+			p++;
+		hi = luna_epon_hexval(*p++);
+		if (hi < 0)
+			break;
+		m[i] = hi << 4;
+		lo = luna_epon_hexval(*p);
+		if (lo >= 0) {
+			m[i] |= lo;
+			p++;
+		}
+	}
+	/* ONU_MAC5..ONU_MAC0 run octet5 first: word1 = MAC[5..2], word2 = MAC[1..0] */
+	*w1 = m[5] | (m[4] << 8) | (m[3] << 16) | (m[2] << 24);
+	*w2 = m[1] | (m[0] << 8);
+}
+
+static void luna_epon_reg_write_mac(void)
+{
+	u32 w1, w2;
+
+	luna_epon_mac_words(&w1, &w2);
+	sw_wr(EPON_LLID_TABLE + 4, w1);
+	sw_wr(EPON_LLID_TABLE + 8, w2);
+	if (epon_reg_state == EPON_REG_ARMED)
+		epon_reg_state = EPON_REG_MAC_SET;
+	pr_info("luna-epon: ONU MAC %s programmed (w1=0x%08x w2=0x%08x read=0x%08x/0x%08x)\n",
+		epon_mac_str, w1, w2,
+		sw_rd(EPON_LLID_TABLE + 4), sw_rd(EPON_LLID_TABLE + 8));
+}
+
+static void luna_epon_reg_arm(void)
+{
+	sw_field(EPON_RGSTR2, 0, 0, 0);
+	mdelay(2);
+	sw_field(EPON_RGSTR2, 0, 0, 1);
+	pr_info("luna-epon: registration armed (RGSTR2=0x%08x TX_REQ=%u)\n",
+		sw_rd(EPON_RGSTR2), sw_rd(EPON_TX_REQ));
+}
+
+static void luna_epon_reg_start(void)
+{
+	cancel_delayed_work_sync(&epon_reg_work);
+	epon_reg_state = EPON_REG_ARMED;
+	epon_reg_polls = 0;
+	epon_reg_idx = -1;
+	epon_reg_txreq = epon_reg_intr = epon_reg_ack = epon_reg_rg1 = 0;
+	epon_reg_llid = 0;
+	luna_epon_reg_arm();
+	schedule_delayed_work(&epon_reg_work, msecs_to_jiffies(250));
+}
+
+static void luna_epon_reg_poll(struct work_struct *w)
+{
+	u32 intr, rg1, ack, res, base, w0;
+	int idx;
+
+	if (!luna_pon_mode)
+		return;
+	if (epon_reg_state != EPON_REG_ARMED && epon_reg_state != EPON_REG_MAC_SET)
+		return;
+
+	epon_reg_polls++;
+	epon_reg_txreq = sw_rd(EPON_TX_REQ);
+
+	if (epon_reg_state == EPON_REG_ARMED && epon_reg_txreq) {
+		pr_info("luna-epon: request generator alive (TX_REQ=%u)\n",
+			epon_reg_txreq);
+		luna_epon_reg_write_mac();
+	}
+
+	intr = sw_rd(EPON_INTR);
+	epon_reg_intr = intr;
+
+	if (!(intr & EPON_INTR_REG_PENDING)) {
+		res = !!(intr & EPON_INTR_REG_RESULT);
+		rg1 = sw_rd(EPON_RGSTR1);
+		ack = sw_rd(EPON_REG_ACK);
+		epon_reg_rg1 = rg1;
+		epon_reg_ack = ack;
+		idx = rg1 & 0x7;
+		epon_reg_idx = idx;
+		base = EPON_LLID_TABLE + idx * EPON_LLID_STRIDE;
+		pr_info("luna-epon: REG completion intr=0x%08x result=%u idx=%d ack=0x%08x table=%08x/%08x/%08x\n",
+			intr, res, idx, ack,
+			sw_rd(base), sw_rd(base + 4), sw_rd(base + 8));
+		sw_wr(EPON_INTR, EPON_INTR_REG_PENDING);	/* write 1 to clear */
+		if (res) {
+			u32 llid = (ack >> 8) & 0x7u;
+
+			if (!sw_rd(base + 4) && !sw_rd(base + 8))
+				luna_epon_reg_write_mac();
+			/* word0 must be written before the MAC words (SDK order) */
+			w0 = (llid & 0x7fffu) | BIT(15) | (5u << 16);
+			sw_wr(base, w0);
+			sw_field(EPON_ASIC_OPTI1, 5, 5, 1);	/* STOP_SYNC */
+			epon_reg_llid = llid;
+			epon_reg_state = EPON_REG_DONE;
+			pr_info("luna-epon: registered LLID=%u idx=%d table now %08x/%08x/%08x\n",
+				llid, idx, sw_rd(base), sw_rd(base + 4),
+				sw_rd(base + 8));
+		} else {
+			epon_reg_state = EPON_REG_FAILED;
+			pr_info("luna-epon: registration rejected by the hardware result bit\n");
+		}
+		return;
+	}
+
+	if (epon_reg_polls == 40 && epon_reg_state == EPON_REG_ARMED) {
+		pr_info("luna-epon: no request traffic yet, re-arming\n");
+		luna_epon_reg_arm();
+	}
+	if (epon_reg_polls < 240) {
+		schedule_delayed_work(&epon_reg_work, msecs_to_jiffies(250));
+		return;
+	}
+	epon_reg_state = EPON_REG_FAILED;
+	pr_info("luna-epon: registration timeout (intr=0x%08x TX_REQ=%u)\n",
+		intr, epon_reg_txreq);
+}
+
+
 /* Runtime line-rate switch, driven by /sys/class/xpon/pon0/mode_current.
  * Re-runs the same SerDes/ponmac bring-up the probe path uses, with the same
  * stock-matching flag set, so an EPON experiment does not need a reboot. */
@@ -7502,6 +7683,10 @@ int luna_gpon_apply_pon_mode(int epon)
 				 q2 + 6u, q2, GPON_OMCC_PHYS_QID & 0x7f);
 			pi_field(PI_PON_SIDVALID + (sid / 32u) * 4u, vb, vb, 1);
 		}
+		luna_epon_reg_start();
+	} else if (!epon) {
+		cancel_delayed_work_sync(&epon_reg_work);
+		epon_reg_state = EPON_REG_IDLE;
 	}
 	pr_info("luna-gpon: runtime mode switch -> %s ret=%d SDS_CFG=0x%08x EXT29=0x%08x\n",
 		epon ? "epon" : "gpon", ret,
@@ -7824,6 +8009,7 @@ static int rtl9602c_gpon_init(void)
 	else
 		pr_debug("luna-gpon: PLOAM FSM start with NO serial provisioned -- parked at O1 until onu_sn is written\n");
 	INIT_WORK(&gpon_cdr_reset_work, gpon_cdr_reset_worker);
+	INIT_DELAYED_WORK(&epon_reg_work, luna_epon_reg_poll);
 	INIT_DELAYED_WORK(&gpon_optical_work, gpon_optical_work_fn);
 
 	timer_setup(&gpon_fsm_timer, gpon_fsm_poll, 0);
