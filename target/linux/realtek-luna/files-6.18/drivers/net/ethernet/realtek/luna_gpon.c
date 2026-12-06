@@ -7587,10 +7587,11 @@ static void luna_epon_mac_words(u32 *w1, u32 *w2)
 			p++;
 		}
 	}
-	/* ONU_MAC0 sits in the low byte of word1 (field ONU_MAC0[32,8]), so the
-	 * table stores the address in wire order: word1 = MAC[0..3], word2 = MAC[4..5]. */
-	*w1 = m[0] | (m[1] << 8) | (m[2] << 16) | (m[3] << 24);
-	*w2 = m[4] | (m[5] << 8);
+	/* The vendor API maps octet0 onto ONU_MAC5 and octet5 onto ONU_MAC0, so a
+	 * table word holds the address reversed within each word: word1 = MAC[5..2],
+	 * word2 = MAC[1..0]. */
+	*w1 = m[5] | (m[4] << 8) | (m[3] << 16) | (m[2] << 24);
+	*w2 = m[1] | (m[0] << 8);
 }
 
 static void luna_epon_reg_write_mac(void)
@@ -7658,8 +7659,10 @@ static void luna_epon_reg_start(void)
 		epon_skip_reset, epon_no_mac);
 	luna_epon_reg_arm();
 	if (!epon_no_mac) {
-		for (i = 0; i < 2000; i++) {
-			if (sw_rd(EPON_TX_REQ) >= 4)
+		/* Let the generator put a batch of requests on the wire first: the run
+		 * that actually reached REG_COMPLETE had TX_REQ at 0x13. */
+		for (i = 0; i < 25000; i++) {
+			if (sw_rd(EPON_TX_REQ) >= 16)
 				break;
 			udelay(1000);
 		}
