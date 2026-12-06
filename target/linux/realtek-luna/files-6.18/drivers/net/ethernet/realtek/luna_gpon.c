@@ -1396,6 +1396,9 @@ static bool epon_skip_reset;
 module_param(epon_skip_reset, bool, 0644);
 static bool epon_no_mac;
 module_param(epon_no_mac, bool, 0644);
+static int epon_bringup;
+module_param(epon_bringup, int, 0644);
+MODULE_PARM_DESC(epon_bringup, "bit0 skip pbo, bit1 skip mac_init, bit2 skip link_enable, bit3 skip reg_start");
 
 extern int luna_pon_mode;
 module_param_named(pon_mode, luna_pon_mode, int, 0644);
@@ -7758,9 +7761,13 @@ int luna_gpon_apply_pon_mode(int epon)
 
 		/* Re-arm the PON-IP datapath in EPON framing. The boot init ran it
 		 * in GPON mode, and the mode reset above cleared the PONNIC. */
-		gpon_pbo_init();
-		luna_epon_mac_init();
-		luna_epon_link_enable();
+		pr_info("luna-epon: bringup mask=0x%x\n", epon_bringup);
+		if (!(epon_bringup & 1))
+			gpon_pbo_init();
+		if (!(epon_bringup & 2))
+			luna_epon_mac_init();
+		if (!(epon_bringup & 4))
+			luna_epon_link_enable();
 		/* EPON downstream: the per-LLID SIDs 0x10..0x1b carry MPCP and
 		 * OAM frames. Map them to the CPU queue so the PONNIC drains them
 		 * the same way GPON drains the OMCC. */
@@ -7772,7 +7779,8 @@ int luna_gpon_apply_pon_mode(int epon)
 				 q2 + 6u, q2, GPON_OMCC_PHYS_QID & 0x7f);
 			pi_field(PI_PON_SIDVALID + (sid / 32u) * 4u, vb, vb, 1);
 		}
-		luna_epon_reg_start();
+		if (!(epon_bringup & 8))
+			luna_epon_reg_start();
 	} else if (!epon) {
 		cancel_delayed_work_sync(&epon_reg_work);
 		epon_reg_state = EPON_REG_IDLE;
