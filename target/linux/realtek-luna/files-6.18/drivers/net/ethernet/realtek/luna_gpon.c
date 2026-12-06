@@ -7589,7 +7589,12 @@ static void luna_epon_reg_poll(struct work_struct *w)
 	epon_reg_polls++;
 	epon_reg_txreq = sw_rd(EPON_TX_REQ);
 
-	if (epon_reg_state == EPON_REG_ARMED && epon_reg_txreq) {
+	/* Programming the MAC while the request machine is still ramping parks
+	 * it (observed on hardware), so wait until the generator has answered
+	 * several discovery gates, or 20 s, whichever comes first. */
+	if (epon_reg_state == EPON_REG_ARMED &&
+	    (epon_reg_txreq >= 8u || epon_reg_polls >= 80)) {
+		might_sleep();
 		pr_info("luna-epon: request generator alive (TX_REQ=%u)\n",
 			epon_reg_txreq);
 		luna_epon_reg_write_mac();
@@ -7636,7 +7641,7 @@ static void luna_epon_reg_poll(struct work_struct *w)
 		pr_info("luna-epon: no request traffic yet, re-arming\n");
 		luna_epon_reg_arm();
 	}
-	if (epon_reg_polls < 240) {
+	if (epon_reg_polls < 480) {
 		schedule_delayed_work(&epon_reg_work, msecs_to_jiffies(250));
 		return;
 	}
