@@ -1391,6 +1391,12 @@ static char poke_buf[8];
 static bool poke_raw;
 module_param(poke_raw, bool, 0644);
 
+/* Bring-up switches for the EPON registration machine. */
+static bool epon_skip_reset;
+module_param(epon_skip_reset, bool, 0644);
+static bool epon_no_mac;
+module_param(epon_no_mac, bool, 0644);
+
 extern int luna_pon_mode;
 module_param_named(pon_mode, luna_pon_mode, int, 0644);
 static int poke_set_locked(const char *val, const struct kernel_param *kp);
@@ -7605,12 +7611,14 @@ static void luna_epon_reg_arm(void)
 {
 	sw_field(EPON_RGSTR2, 0, 0, 0);
 	udelay(64);
-	sw_field(SDS(0x22800), 4, 4, 1);	/* SP_CFG_DIG_LPK: digital loopback */
-	sw_field(WSDS_DIG_00, 9, 9, 0);	/* CFG_SFT_RSTB_EPON */
-	mdelay(1);
-	sw_field(WSDS_DIG_00, 9, 9, 1);
-	udelay(10);
-	sw_field(SDS(0x22800), 4, 4, 0);
+	if (!epon_skip_reset) {
+		sw_field(SDS(0x22800), 4, 4, 1);	/* SP_CFG_DIG_LPK */
+		sw_field(WSDS_DIG_00, 9, 9, 0);	/* CFG_SFT_RSTB_EPON */
+		mdelay(1);
+		sw_field(WSDS_DIG_00, 9, 9, 1);
+		udelay(10);
+		sw_field(SDS(0x22800), 4, 4, 0);
+	}
 	sw_field(EPON_RDM_SEED, 15, 0, 0x1234);
 	sw_field(EPON_DEBUG1, 13, 13, 0);	/* DIS_RANDOM_DELAY_EN */
 	udelay(2);
@@ -7639,7 +7647,12 @@ static void luna_epon_reg_start(void)
 	 * sequence resets the EPON core, which clears the table, so rewrite the
 	 * MAC words afterwards if the reset took them. */
 	epon_reg_state = EPON_REG_ARMED;
-	luna_epon_reg_write_mac();
+	if (epon_no_mac)
+		pr_info("luna-epon: epon_no_mac=1, table untouched\n");
+	else
+		luna_epon_reg_write_mac();
+	pr_info("luna-epon: arming (skip_reset=%d no_mac=%d)\n",
+		epon_skip_reset, epon_no_mac);
 	luna_epon_reg_arm();
 	if (!sw_rd(EPON_LLID_TABLE + 4) && !sw_rd(EPON_LLID_TABLE + 8)) {
 		pr_info("luna-epon: MAC cleared by the arm reset, rewriting\n");
