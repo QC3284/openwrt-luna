@@ -1,4 +1,4 @@
 config xpon 'main'
-	# The Luna PON MAC runs GPON only. LuCI shows the GPON pages and omcid
-	# starts in this mode.
-	option mode 'gpon'
+	# V2802RH is an EPON ONU: boot the MAC in EPON framing and let
+	# epon-oamd run 802.3ah/CTC OAM. Set 'gpon' to use the GPON stack.
+	option mode 'epon'

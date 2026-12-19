@@ -10,6 +10,15 @@ start_service() {
 	mode=$(uci -q get xpon.main.mode)
 	[ "$mode" = epon ] || return 0
 
+	# Put the PON MAC in EPON framing before the daemon talks to it. The
+	# driver only allows a mode change while pon0 is down.
+	cur=$(cat /sys/class/xpon/pon0/mode_current 2>/dev/null)
+	if [ "$cur" != epon ]; then
+		ip link set dev pon0 down 2>/dev/null
+		echo epon > /sys/class/xpon/pon0/mode_current
+		ip link set dev pon0 up 2>/dev/null
+	fi
+
 	config_load epon
 	config_get_bool enabled main enabled 1
 	[ "$enabled" = 1 ] || return 0
