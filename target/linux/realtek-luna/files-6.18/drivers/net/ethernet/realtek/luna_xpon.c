@@ -179,6 +179,8 @@ EXPORT_SYMBOL(luna_xpon_active);
 
 bool luna_xpon_data_ready(void)
 {
+	if (luna_gpon_epon_mode())
+		return luna_gpon_epon_registered();
 	return READ_ONCE(luna_xpon.data_up) && READ_ONCE(luna_xpon.operational) &&
 	       luna_xpon_hw_state() == GPON_O5;
 }
@@ -193,6 +195,16 @@ static void luna_xpon_update_carrier(void)
 	else
 		netif_carrier_off(luna_xpon.wan);
 }
+
+/* Told by luna_gpon.c when EPON registration, OAM or holdover state moves. */
+void luna_xpon_epon_state_changed(void)
+{
+	if (!luna_xpon.dev)
+		return;
+	luna_xpon_update_carrier();
+	sysfs_notify(&luna_xpon.dev->kobj, NULL, "epon_state");
+}
+EXPORT_SYMBOL_GPL(luna_xpon_epon_state_changed);
 
 static void luna_xpon_update_data(void)
 {
@@ -1872,6 +1884,19 @@ int luna_xpon_tx_flow(struct sk_buff **pskb, bool network_vlan)
 {
 	const struct luna_xpon_service *svc = NULL, *net_svc = NULL, *any = NULL, *s;
 	struct sk_buff *skb = *pskb;
+
+	if (luna_gpon_epon_mode()) {
+		bool oam = skb->protocol == htons(ETH_P_SLOW);
+
+		if (!oam && skb->len >= ETH_HLEN) {
+			u16 proto = get_unaligned_be16(skb->data + 2 * ETH_ALEN);
+
+			if (proto == ETH_P_8021Q && skb->len >= VLAN_ETH_HLEN)
+				proto = get_unaligned_be16(skb->data + 2 * ETH_ALEN + 4);
+			oam = proto == ETH_P_SLOW;
+		}
+		return luna_gpon_epon_tx_sid(oam);
+	}
 	u16 tci = 0, vid, uni_vid;
 	u8 mode, svc_mode = OMCI_UNI_VLAN_SAME;
 	bool tagged;
@@ -2131,6 +2156,164 @@ static ssize_t allow_tx_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(allow_tx);
 
+/* epon-oamd's ABI on the device behind pon0 (see package/utils/xpon/epon-oamd). */
+static ssize_t epon_state_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	bool reg = luna_gpon_epon_registered();
+	int los = luna_xpon_hw_los();
+
+	return sysfs_emit(buf,
+			  "mode=%s signal=%u sync=%u registered=0x%x oam_link=%u generation=%u holdover_ms=%u nack_silent=0\n",
+			  luna_gpon_epon_mode() ? "epon" : "gpon",
+			  los == 0 ? 1u : 0u, reg ? 1u : 0u, reg ? 1u : 0u,
+			  luna_gpon_epon_oam_link() ? 1u : 0u,
+			  luna_gpon_epon_generation(),
+			  luna_gpon_epon_holdover());
+}
+static DEVICE_ATTR_RO(epon_state);
+
+static ssize_t epon_mac_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	char mac[20];
+
+	luna_gpon_epon_get_mac(mac, sizeof(mac));
+	return sysfs_emit(buf, "%s\n", mac);
+}
+
+static ssize_t epon_mac_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	char tmp[32];
+	size_t n = 0;
+	int rc;
+
+	while (n < sizeof(tmp) - 1 && buf[n] && buf[n] != '\n' && buf[n] != '\r') {
+		tmp[n] = buf[n];
+		n++;
+	}
+	tmp[n] = 0;
+	rc = luna_gpon_epon_set_mac(tmp);
+	return rc ? rc : count;
+}
+static DEVICE_ATTR_RW(epon_mac);
+
+static ssize_t epon_register_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", luna_gpon_epon_registered() ? 1u : 0u);
+}
+
+static ssize_t epon_register_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	bool on;
+	int rc = kstrtobool(buf, &on);
+
+	if (rc)
+		return rc;
+	rc = luna_gpon_epon_set_register(on);
+	return rc ? rc : count;
+}
+static DEVICE_ATTR_RW(epon_register);
+
+static ssize_t epon_oam_link_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", luna_gpon_epon_oam_link() ? 1u : 0u);
+}
+
+static ssize_t epon_oam_link_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	unsigned int up, gen = 0;
+	int n = sscanf(buf, "%u %u", &up, &gen);
+	int rc;
+
+	if (n < 1 || up > 1)
+		return -EINVAL;
+	rc = luna_gpon_epon_set_oam_link(up != 0, n >= 2, gen);
+	return rc ? rc : count;
+}
+static DEVICE_ATTR_RW(epon_oam_link);
+
+static ssize_t epon_holdover_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", luna_gpon_epon_holdover());
+}
+
+static ssize_t epon_holdover_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	u32 ms;
+	int rc = kstrtou32(buf, 0, &ms);
+
+	if (rc)
+		return rc;
+	if (ms > 10000)
+		return -ERANGE;
+	rc = luna_gpon_epon_set_holdover(ms);
+	return rc ? rc : count;
+}
+static DEVICE_ATTR_RW(epon_holdover);
+
+static ssize_t epon_key_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	unsigned int ch, slot, key;
+	int rc;
+
+	if (sscanf(buf, "%u %u %x", &ch, &slot, &key) != 3)
+		return -EINVAL;
+	rc = luna_gpon_epon_set_key(ch, slot, key);
+	return rc ? rc : count;
+}
+static DEVICE_ATTR_WO(epon_key);
+
+static ssize_t tx_hold_show(struct device *dev, struct device_attribute *attr,
+			    char *buf)
+{
+	return sysfs_emit(buf, "%d\n", luna_gpon_epon_get_tx_hold());
+}
+
+static ssize_t tx_hold_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	bool on;
+	int rc = kstrtobool(buf, &on);
+
+	if (rc)
+		return rc;
+	rc = luna_gpon_epon_set_tx_hold(on);
+	return rc ? rc : count;
+}
+static DEVICE_ATTR_RW(tx_hold);
+
+static ssize_t tx_hold_seconds_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", luna_gpon_epon_get_tx_hold_seconds());
+}
+
+static ssize_t tx_hold_seconds_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	u32 sec;
+	int rc = kstrtou32(buf, 0, &sec);
+
+	if (rc)
+		return rc;
+	rc = luna_gpon_epon_set_tx_hold_seconds(sec);
+	return rc ? rc : count;
+}
+static DEVICE_ATTR_RW(tx_hold_seconds);
+
 /* SFF-8472 A2h diagnostics 0x60-0x71, in the units omci_telemetry uses. */
 static ssize_t bosa_ddm_show(struct device *dev, struct device_attribute *attr,
 			     char *buf)
@@ -2234,6 +2417,14 @@ static struct attribute *luna_xpon_attrs[] = {
 	&dev_attr_sfu_lan_tagged.attr,
 	&dev_attr_sfu_vlan_map.attr,
 	&dev_attr_allow_tx.attr,
+	&dev_attr_epon_state.attr,
+	&dev_attr_epon_mac.attr,
+	&dev_attr_epon_register.attr,
+	&dev_attr_epon_oam_link.attr,
+	&dev_attr_epon_holdover.attr,
+	&dev_attr_epon_key.attr,
+	&dev_attr_tx_hold.attr,
+	&dev_attr_tx_hold_seconds.attr,
 	NULL,
 };
 

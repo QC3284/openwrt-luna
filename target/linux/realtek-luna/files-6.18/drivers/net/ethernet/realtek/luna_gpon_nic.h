@@ -62,6 +62,8 @@ int luna_xpon_native_vlan(void);
 bool luna_xpon_wanted(void);
 bool luna_xpon_active(void);
 bool luna_xpon_data_ready(void);
+void luna_xpon_epon_state_changed(void);
+int luna_gpon_apply_pon_mode(int epon);
 /* @pon_led and @los_led: the board's lamps, NULL for none; net/xpon drives
  * them from the registration state and the optical LOS. */
 int luna_xpon_attach(struct device *dev, struct net_device *wan, void *cookie,
@@ -88,6 +90,7 @@ static inline int luna_xpon_native_vlan(void) { return 0; }
 static inline bool luna_xpon_wanted(void) { return false; }
 static inline bool luna_xpon_active(void) { return false; }
 static inline bool luna_xpon_data_ready(void) { return false; }
+static inline void luna_xpon_epon_state_changed(void) { }
 static inline int luna_xpon_attach(struct device *dev, struct net_device *wan,
 				   void *cookie,
 				   int (*tx)(void *, const u8 *, unsigned int),

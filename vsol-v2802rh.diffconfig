@@ -83,6 +83,7 @@ CONFIG_KERNEL_LOG_BUF_SHIFT=15
 CONFIG_KERNEL_SLUB_TINY=y
 # CONFIG_KERNEL_SWAP is not set
 # CONFIG_PACKAGE_apk-mbedtls is not set
+CONFIG_PACKAGE_epon-oamd=y
 CONFIG_PACKAGE_ethtool=y
 # CONFIG_PACKAGE_libmbedtls is not set
 # CONFIG_PACKAGE_libuclient is not set

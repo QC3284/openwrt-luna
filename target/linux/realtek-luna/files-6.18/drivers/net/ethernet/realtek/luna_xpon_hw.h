@@ -63,6 +63,24 @@ int luna_xpon_hw_set_allow_tx(bool on);
 void luna_xpon_hw_get_identity(u8 sn[8], u8 password[10]);
 int luna_xpon_hw_set_identity(const u8 *sn, const u8 *password);
 
+/* EPON MAC (luna_gpon.c): the oam daemon's view of MPCP/OAM registration. */
+bool luna_gpon_epon_mode(void);
+bool luna_gpon_epon_registered(void);
+u32 luna_gpon_epon_generation(void);
+bool luna_gpon_epon_oam_link(void);
+u32 luna_gpon_epon_holdover(void);
+int luna_gpon_epon_set_register(bool on);
+int luna_gpon_epon_set_mac(const char *s);
+void luna_gpon_epon_get_mac(char *out, size_t len);
+int luna_gpon_epon_set_oam_link(bool up, bool have_gen, u32 gen);
+int luna_gpon_epon_set_holdover(u32 ms);
+int luna_gpon_epon_set_key(unsigned int ch, unsigned int slot, u32 key);
+int luna_gpon_epon_set_tx_hold(bool on);
+int luna_gpon_epon_get_tx_hold(void);
+int luna_gpon_epon_set_tx_hold_seconds(u32 sec);
+u32 luna_gpon_epon_get_tx_hold_seconds(void);
+int luna_gpon_epon_tx_sid(bool oam);
+
 #if IS_ENABLED(CONFIG_XPON_OMCI)
 void luna_xpon_report_state(u8 state);
 void luna_xpon_report_onu_id(u8 onu_id);
